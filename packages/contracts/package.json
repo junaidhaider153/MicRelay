@@ -1,0 +1,26 @@
+{
+  "name": "@micrelay/contracts",
+  "version": "1.4.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared Zod runtime validation schemas, DTOs, and Socket.IO event contracts for MicRelay",
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "lint": "eslint -c ../../eslint.config.mjs src",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "zod": "^4.6.0"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.0"
+  }
+}

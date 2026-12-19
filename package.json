@@ -1,0 +1,39 @@
+{
+  "name": "micrelay-monorepo",
+  "version": "1.4.0",
+  "private": true,
+  "type": "module",
+  "description": "MicRelay — Zero-install browser-based audience microphone platform",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.11.0 <27.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "check:docs": "node scripts/check_consistency.mjs",
+    "dev": "pnpm --parallel --filter @micrelay/api --filter @micrelay/web dev",
+    "build": "pnpm -r --if-present build",
+    "start": "pnpm --filter @micrelay/api start",
+    "lint": "pnpm -r --if-present lint && pnpm exec eslint tests/integration",
+    "typecheck": "pnpm -r --if-present typecheck && pnpm exec tsc -p tests/integration/tsconfig.json --noEmit",
+    "test:unit": "pnpm -r --if-present test:unit",
+    "test:integration": "pnpm -r --if-present test:integration",
+    "gate:quick": "node scripts/check_consistency.mjs && pnpm run lint && pnpm run typecheck && pnpm run test:unit",
+    "gate": "pnpm run gate:quick && pnpm run test:integration",
+    "db:init": "node scripts/init_db.mjs",
+    "db:invariants": "node scripts/create_invariants_migration.mjs",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:generate": "prisma generate",
+    "db:studio": "prisma studio"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3",
+    "prisma": "~7.10.1",
+    "dotenv": "^16.4.0",
+    "eslint": "^10.0.0",
+    "typescript-eslint": "^8.50.0",
+    "prettier": "^3.8.0"
+  },
+  "packageManager": "pnpm@10.34.10"
+}

@@ -1,0 +1,636 @@
+import crypto from "node:crypto";
+import {
+  CreateRoomResponseSchema,
+  JoinRoomResponseSchema,
+  MediaGrantSchema,
+  RoomLookupResponseSchema,
+  RoomSnapshotSchema,
+  type CreateRoomResponse,
+  type JoinRoomResponse,
+  type MediaGrant,
+  type RoomLookupResponse,
+  type RoomSnapshot,
+} from "@micrelay/contracts";
+import type { RoomPolicy } from "../config/policy.js";
+import { isUniqueConstraintError } from "../db/prisma.js";
+import type { PrismaClient } from "../generated/prisma/client.js";
+import { AppError } from "../lib/errors.js";
+import type { RoomBroadcaster } from "../realtime/socketGateway.js";
+import type { AuthService } from "./authService.js";
+import {
+  MediaServiceError,
+  hostMediaIdentity,
+  type IMediaService,
+} from "./media/MediaService.js";
+
+export interface RoomServiceDeps {
+  prisma: PrismaClient;
+  authService: AuthService;
+  mediaService: IMediaService;
+  policy: RoomPolicy;
+  publicAppUrl: string;
+  broadcaster?: RoomBroadcaster;
+  nowMs?: () => number;
+}
+
+export interface CreateRoomInput {
+  title: string;
+  maxSlotSeconds: number;
+}
+
+export interface JoinRoomInput {
+  inviteToken?: string;
+  publicCode?: string;
+  displayName: string;
+  seatLabel?: string;
+}
+
+export interface HostRoomDetail {
+  roomId: string;
+  title: string;
+  publicCode: string;
+  status: RoomSnapshot["status"];
+  locked: boolean;
+  maxSlotSeconds: number;
+  createdAt: string;
+  expiresAt: string;
+  endedAt: string | null;
+  snapshot: RoomSnapshot;
+  recentAuditLogs: Array<{
+    id: string;
+    actorType: string;
+    actorId: string | null;
+    action: string;
+    subjectId: string | null;
+    createdAt: string;
+  }>;
+}
+
+function generateShortCode(length: number, alphabet: string): string {
+  let result = "";
+  for (let i = 0; i < length; i += 1) {
+    const idx = crypto.randomInt(0, alphabet.length);
+    result += alphabet.charAt(idx);
+  }
+  return result;
+}
+
+export class RoomService {
+  private readonly prisma: PrismaClient;
+  private readonly authService: AuthService;
+  private readonly mediaService: IMediaService;
+  private readonly policy: RoomPolicy;
+  private readonly publicAppUrl: string;
+  private broadcaster?: RoomBroadcaster;
+  private readonly nowMs: () => number;
+
+  constructor(deps: RoomServiceDeps) {
+    this.prisma = deps.prisma;
+    this.authService = deps.authService;
+    this.mediaService = deps.mediaService;
+    this.policy = deps.policy;
+    this.publicAppUrl = deps.publicAppUrl.replace(/\/$/, "");
+    this.broadcaster = deps.broadcaster;
+    this.nowMs = deps.nowMs ?? (() => Date.now());
+  }
+
+  setBroadcaster(broadcaster: RoomBroadcaster): void {
+    this.broadcaster = broadcaster;
+  }
+
+  private now(): Date {
+    return new Date(this.nowMs());
+  }
+
+  /**
+   * Creates a new room.
+   * Ensures LiveKit room + host receive-only token succeed BEFORE committing the DB row
+   * so a transient SFU failure never leaves orphaned rooms in Postgres.
+   */
+  async createRoom(input: CreateRoomInput): Promise<CreateRoomResponse> {
+    const roomId = crypto.randomUUID();
+    const livekitRoomName = `mr_${roomId.replace(/-/g, "")}`;
+    const inviteToken = this.authService.generateInviteToken(this.policy.room.invite_token_bytes);
+    const invitationHash = this.authService.hashInviteToken(inviteToken);
+    const now = this.now();
+    const expiresAt = new Date(
+      now.getTime() + this.policy.room.default_inactivity_ttl_minutes * 60 * 1000
+    );
+
+    // 1. Provision LiveKit room + receive-only host token BEFORE DB commit.
+    let hostMedia: MediaGrant;
+    try {
+      await this.mediaService.ensureRoom(livekitRoomName);
+      const rawGrant = await this.mediaService.createHostReceiveToken(
+        livekitRoomName,
+        hostMediaIdentity(roomId)
+      );
+      hostMedia = MediaGrantSchema.parse(rawGrant);
+    } catch (err) {
+      if (err instanceof MediaServiceError) {
+        throw new AppError(503, "MEDIA_UNAVAILABLE", "Media service unavailable");
+      }
+      throw new AppError(503, "MEDIA_UNAVAILABLE", "Media service unavailable");
+    }
+
+    // 2. Persist room + audit log atomically (retry on rare short-code collision).
+    let createdPublicCode = "";
+    const maxAttempts = 5;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const candidateCode = generateShortCode(
+        this.policy.room.short_code_length,
+        this.policy.room.short_code_alphabet
+      );
+
+      try {
+        await this.prisma.$transaction(async (tx) => {
+          await tx.room.create({
+            data: {
+              id: roomId,
+              title: input.title,
+              publicCode: candidateCode,
+              invitationHash,
+              livekitRoomName,
+              status: "OPEN",
+              locked: false,
+              maxSlotSeconds: input.maxSlotSeconds,
+              aiCaptionsEnabled: false,
+              nextQueueSeq: 1,
+              version: 1,
+              lastActivityAt: now,
+              expiresAt,
+            },
+          });
+
+          await tx.auditLog.create({
+            data: {
+              roomId,
+              actorType: "HOST",
+              actorId: null,
+              action: "ROOM_CREATED",
+              subjectId: roomId,
+              metadata: { maxSlotSeconds: input.maxSlotSeconds },
+            },
+          });
+        });
+
+        createdPublicCode = candidateCode;
+        break;
+      } catch (err) {
+        if (attempt < maxAttempts && isUniqueConstraintError(err)) {
+          continue;
+        }
+        // Clean up LiveKit room on DB persistence failure (best effort).
+        await this.mediaService.closeRoom(livekitRoomName).catch(() => undefined);
+        throw err;
+      }
+    }
+
+    const [hostToken, projectorToken, snapshot] = await Promise.all([
+      this.authService.signHostToken(roomId, expiresAt),
+      this.authService.signProjectorToken(roomId, expiresAt),
+      this.getSnapshot(roomId),
+    ]);
+
+    // ADR-025: invite token MUST travel in the URL fragment (#t=...), never a query string.
+    const inviteUrl = `${this.publicAppUrl}/join/${createdPublicCode}#t=${inviteToken}`;
+
+    return CreateRoomResponseSchema.parse({
+      roomId,
+      title: input.title,
+      publicCode: createdPublicCode,
+      inviteUrl,
+      hostToken,
+      projectorToken,
+      hostMedia,
+      snapshot,
+    });
+  }
+
+  async lookupRoomByCode(rawCode: string): Promise<RoomLookupResponse> {
+    const normalizedCode = rawCode.trim().toUpperCase();
+    const room = await this.prisma.room.findUnique({
+      where: { publicCode: normalizedCode },
+      select: {
+        id: true,
+        title: true,
+        publicCode: true,
+        status: true,
+        locked: true,
+      },
+    });
+
+    if (!room) {
+      throw new AppError(404, "ROOM_NOT_FOUND", "Room not found");
+    }
+
+    return RoomLookupResponseSchema.parse({
+      roomId: room.id,
+      title: room.title,
+      publicCode: room.publicCode,
+      status: room.status,
+      locked: room.locked,
+    });
+  }
+
+  async getRoomForHost(roomId: string): Promise<HostRoomDetail> {
+    const room = await this.prisma.room.findUnique({
+      where: { id: roomId },
+    });
+
+    if (!room) {
+      throw new AppError(404, "ROOM_NOT_FOUND", "Room not found");
+    }
+
+    const [snapshot, logs] = await Promise.all([
+      this.getSnapshot(roomId),
+      this.prisma.auditLog.findMany({
+        where: { roomId },
+        orderBy: { createdAt: "desc" },
+        take: 25,
+        select: {
+          id: true,
+          actorType: true,
+          actorId: true,
+          action: true,
+          subjectId: true,
+          createdAt: true,
+        },
+      }),
+    ]);
+
+    return {
+      roomId: room.id,
+      title: room.title,
+      publicCode: room.publicCode,
+      status: room.status,
+      locked: room.locked,
+      maxSlotSeconds: room.maxSlotSeconds,
+      createdAt: room.createdAt.toISOString(),
+      expiresAt: room.expiresAt.toISOString(),
+      endedAt: room.endedAt ? room.endedAt.toISOString() : null,
+      snapshot,
+      recentAuditLogs: logs.map((entry) => ({
+        ...entry,
+        createdAt: entry.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  /**
+   * Joins an attendee on the control plane ONLY (ADR-003).
+   * Zero LiveKit credentials are issued here.
+   */
+  async joinRoom(roomId: string, input: JoinRoomInput): Promise<JoinRoomResponse> {
+    const room = await this.prisma.room.findUnique({
+      where: { id: roomId },
+    });
+
+    if (!room) {
+      throw new AppError(404, "ROOM_NOT_FOUND", "Room not found");
+    }
+
+    const now = this.now();
+    if (room.status === "ENDED" || room.expiresAt.getTime() <= now.getTime()) {
+      throw new AppError(409, "ROOM_ENDED", "Room has ended");
+    }
+
+    if (room.locked) {
+      throw new AppError(409, "ROOM_LOCKED", "Room is currently locked for new joins");
+    }
+
+    const validInvite = input.inviteToken
+      ? this.authService.verifyInviteToken(input.inviteToken, room.invitationHash)
+      : false;
+    const validCode = input.publicCode
+      ? input.publicCode.trim().toUpperCase() === room.publicCode
+      : false;
+
+    if (!validInvite && !validCode) {
+      throw new AppError(403, "FORBIDDEN", "Invalid room invitation or public code");
+    }
+
+    const participantId = crypto.randomUUID();
+    const livekitIdentity = `p_${participantId.replace(/-/g, "").slice(0, 16)}`;
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.participant.create({
+        data: {
+          id: participantId,
+          roomId: room.id,
+          displayName: input.displayName,
+          seatLabel: input.seatLabel && input.seatLabel.length > 0 ? input.seatLabel : null,
+          livekitIdentity,
+          connectionState: "CONNECTED",
+          joinedAt: now,
+          lastSeenAt: now,
+          expiresAt: room.expiresAt,
+        },
+      });
+
+      await tx.room.update({
+        where: { id: room.id },
+        data: { lastActivityAt: now },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          roomId: room.id,
+          actorType: "PARTICIPANT",
+          actorId: participantId,
+          action: "PARTICIPANT_JOINED",
+          subjectId: participantId,
+          metadata: { via: validInvite ? "invite_token" : "public_code" },
+        },
+      });
+    });
+
+    const [participantToken, snapshot] = await Promise.all([
+      this.authService.signParticipantToken(participantId, room.id, room.expiresAt),
+      this.getSnapshot(room.id),
+    ]);
+
+    return JoinRoomResponseSchema.parse({
+      participantId,
+      participantToken,
+      snapshot,
+    });
+  }
+
+  async getSnapshot(roomId: string): Promise<RoomSnapshot> {
+    const room = await this.prisma.room.findUnique({
+      where: { id: roomId },
+    });
+
+    if (!room) {
+      throw new AppError(404, "ROOM_NOT_FOUND", "Room not found");
+    }
+
+    const [participantCount, activeSession, openRequests, spotlightRow] = await Promise.all([
+      this.prisma.participant.count({
+        where: { roomId, connectionState: "CONNECTED" },
+      }),
+      this.prisma.speakingSession.findFirst({
+        where: { roomId, endedAt: null },
+        include: {
+          participant: {
+            select: { id: true, displayName: true, seatLabel: true },
+          },
+        },
+      }),
+      this.prisma.speakerRequest.findMany({
+        where: {
+          roomId,
+          status: { in: ["QUEUED", "APPROVED", "SPEAKING"] },
+        },
+        orderBy: { sequenceNo: "asc" },
+        include: {
+          participant: {
+            select: { displayName: true, seatLabel: true },
+          },
+        },
+      }),
+      room.spotlightRequestId
+        ? this.prisma.speakerRequest.findUnique({
+            where: { id: room.spotlightRequestId },
+            include: {
+              participant: {
+                select: { displayName: true, seatLabel: true },
+              },
+            },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    const formatQueueItem = (row: (typeof openRequests)[number]) => ({
+      id: row.id,
+      participantId: row.participantId,
+      displayName: row.participant.displayName,
+      seatLabel: row.participant.seatLabel,
+      requestType: row.requestType,
+      textBody: row.textBody,
+      status: row.status,
+      sequenceNo: row.sequenceNo,
+      requestedAt: row.requestedAt.toISOString(),
+    });
+
+    return RoomSnapshotSchema.parse({
+      roomId: room.id,
+      title: room.title,
+      publicCode: room.publicCode,
+      status: room.status,
+      locked: room.locked,
+      version: room.version,
+      maxSlotSeconds: room.maxSlotSeconds,
+      participantCount,
+      activeSpeaker: activeSession
+        ? {
+            sessionId: activeSession.id,
+            participantId: activeSession.participant.id,
+            displayName: activeSession.participant.displayName,
+            seatLabel: activeSession.participant.seatLabel,
+            startedAt: activeSession.startedAt.toISOString(),
+            armDeadlineAt: activeSession.armDeadlineAt.toISOString(),
+            trackLiveAt: activeSession.trackLiveAt
+              ? activeSession.trackLiveAt.toISOString()
+              : null,
+            slotDeadlineAt: activeSession.slotDeadlineAt
+              ? activeSession.slotDeadlineAt.toISOString()
+              : null,
+          }
+        : null,
+      spotlightQuestion:
+        spotlightRow && spotlightRow.roomId === roomId ? formatQueueItem(spotlightRow) : null,
+      queue: openRequests.map(formatQueueItem),
+      serverTime: this.now().toISOString(),
+    });
+  }
+
+  async setRoomLocked(roomId: string, locked: boolean): Promise<RoomSnapshot> {
+    const now = this.now();
+
+    const changed = await this.prisma.$transaction(async (tx) => {
+      const room = await tx.room.findUnique({ where: { id: roomId } });
+      if (!room) {
+        throw new AppError(404, "ROOM_NOT_FOUND", "Room not found");
+      }
+      if (room.status === "ENDED") {
+        throw new AppError(409, "ROOM_ENDED", "Room has already ended");
+      }
+      if (room.locked === locked) {
+        return false; // Idempotent no-op
+      }
+
+      await tx.room.update({
+        where: { id: roomId },
+        data: {
+          locked,
+          version: { increment: 1 },
+          lastActivityAt: now,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          roomId,
+          actorType: "HOST",
+          actorId: null,
+          action: locked ? "ROOM_LOCKED" : "ROOM_UNLOCKED",
+          subjectId: roomId,
+          metadata: { locked },
+        },
+      });
+
+      return true;
+    });
+
+    const snapshot = await this.getSnapshot(roomId);
+    if (changed) {
+      this.broadcaster?.emitRoomLocked(roomId, snapshot.version, snapshot.locked);
+    }
+    return snapshot;
+  }
+
+  async setSpotlight(roomId: string, requestId: string | null): Promise<RoomSnapshot> {
+    const now = this.now();
+
+    const changed = await this.prisma.$transaction(async (tx) => {
+      const room = await tx.room.findUnique({ where: { id: roomId } });
+      if (!room) {
+        throw new AppError(404, "ROOM_NOT_FOUND", "Room not found");
+      }
+      if (room.status === "ENDED") {
+        throw new AppError(409, "ROOM_ENDED", "Room has already ended");
+      }
+
+      if (requestId !== null) {
+        const target = await tx.speakerRequest.findFirst({
+          where: { id: requestId, roomId },
+        });
+        if (!target) {
+          throw new AppError(404, "REQUEST_NOT_FOUND", "Question request not found in this room");
+        }
+        if (target.requestType !== "TEXT" || target.status !== "QUEUED") {
+          throw new AppError(
+            409,
+            "REQUEST_NOT_ACTIONABLE",
+            "Only queued text questions can be spotlighted"
+          );
+        }
+      }
+
+      if (room.spotlightRequestId === requestId) {
+        return false; // Idempotent no-op
+      }
+
+      await tx.room.update({
+        where: { id: roomId },
+        data: {
+          spotlightRequestId: requestId,
+          version: { increment: 1 },
+          lastActivityAt: now,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          roomId,
+          actorType: "HOST",
+          actorId: null,
+          action: requestId ? "SPOTLIGHT_SET" : "SPOTLIGHT_CLEARED",
+          subjectId: requestId,
+          metadata: { requestId },
+        },
+      });
+
+      return true;
+    });
+
+    const snapshot = await this.getSnapshot(roomId);
+    if (changed) {
+      this.broadcaster?.emitSpotlightUpdated(roomId, snapshot.version, snapshot.spotlightQuestion);
+    }
+    return snapshot;
+  }
+
+  async issueHostMediaToken(roomId: string): Promise<MediaGrant> {
+    const room = await this.prisma.room.findUnique({ where: { id: roomId } });
+    if (!room) {
+      throw new AppError(404, "ROOM_NOT_FOUND", "Room not found");
+    }
+    if (room.status === "ENDED" || room.expiresAt.getTime() <= this.nowMs()) {
+      throw new AppError(409, "ROOM_ENDED", "Room has already ended");
+    }
+
+    try {
+      const grant = await this.mediaService.createHostReceiveToken(
+        room.livekitRoomName,
+        hostMediaIdentity(room.id)
+      );
+      return MediaGrantSchema.parse(grant);
+    } catch (err) {
+      if (err instanceof MediaServiceError) {
+        throw new AppError(503, "MEDIA_UNAVAILABLE", "Media service unavailable");
+      }
+      throw new AppError(503, "MEDIA_UNAVAILABLE", "Media service unavailable");
+    }
+  }
+
+  /**
+   * Ends a room (T1.2: idempotent if already ENDED; active-speaker revocation hooks in at T1.6).
+   */
+  async endRoom(roomId: string): Promise<RoomSnapshot> {
+    const now = this.now();
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const room = await tx.room.findUnique({ where: { id: roomId } });
+      if (!room) {
+        throw new AppError(404, "ROOM_NOT_FOUND", "Room not found");
+      }
+      if (room.status === "ENDED") {
+        return { alreadyEnded: true, livekitRoomName: room.livekitRoomName };
+      }
+
+      await tx.room.update({
+        where: { id: roomId },
+        data: {
+          status: "ENDED",
+          spotlightRequestId: null,
+          endedAt: now,
+          lastActivityAt: now,
+          version: { increment: 1 },
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          roomId,
+          actorType: "HOST",
+          actorId: null,
+          action: "ROOM_ENDED",
+          subjectId: roomId,
+          metadata: {},
+        },
+      });
+
+      return { alreadyEnded: false, livekitRoomName: room.livekitRoomName };
+    });
+
+    if (!result.alreadyEnded) {
+      try {
+        await this.mediaService.closeRoom(result.livekitRoomName);
+      } catch (err) {
+        if (err instanceof MediaServiceError) {
+          throw new AppError(503, "MEDIA_UNAVAILABLE", "Media service unavailable while closing room");
+        }
+        throw new AppError(503, "MEDIA_UNAVAILABLE", "Media service unavailable while closing room");
+      }
+    }
+
+    const snapshot = await this.getSnapshot(roomId);
+    if (!result.alreadyEnded) {
+      this.broadcaster?.emitRoomEnded(roomId, snapshot.version);
+    }
+    return snapshot;
+  }
+}

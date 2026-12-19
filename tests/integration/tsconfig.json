@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"],
+    "typeRoots": ["../../apps/api/node_modules/@types", "../../node_modules/@types"],
+    "paths": {
+      "@micrelay/contracts": ["../../packages/contracts/src/index.ts"],
+      "socket.io-client": ["../../apps/api/node_modules/socket.io-client"],
+      "vitest": ["../../apps/api/node_modules/vitest"],
+      "supertest": ["../../apps/api/node_modules/@types/supertest"]
+    }
+  },
+  "include": ["./**/*.ts"]
+}

@@ -1,0 +1,15 @@
+# Never copy local secrets, git metadata, dev caches, or test artifacts into the Docker build context.
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+node_modules
+**/node_modules
+**/dist
+.agents
+reports
+tests
+*.log
+npm-debug.log*
+pnpm-debug.log*

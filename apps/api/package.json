@@ -1,0 +1,45 @@
+{
+  "name": "@micrelay/api",
+  "version": "1.4.0",
+  "private": true,
+  "type": "module",
+  "description": "MicRelay control-plane API (Express 5 + Socket.IO + LiveKit media service)",
+  "license": "MIT",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsup",
+    "start": "node dist/server.js",
+    "lint": "eslint -c ../../eslint.config.mjs src",
+    "typecheck": "tsc --noEmit",
+    "test:unit": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts"
+  },
+  "dependencies": {
+    "@micrelay/contracts": "workspace:*",
+    "@prisma/adapter-pg": "~7.10.1",
+    "@prisma/client": "~7.10.1",
+    "dotenv": "^16.4.0",
+    "express": "^5.2.0",
+    "express-rate-limit": "^8.0.0",
+    "helmet": "^9.0.0",
+    "jose": "^6.0.0",
+    "livekit-server-sdk": "^2.20.2",
+    "pg": "^8.13.0",
+    "pino": "^10.0.0",
+    "socket.io": "^4.8.4",
+    "yaml": "^2.8.0",
+    "zod": "^4.6.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.11.0",
+    "@types/supertest": "^6.0.0",
+    "socket.io-client": "^4.8.4",
+    "supertest": "^7.0.0",
+    "tsup": "^9.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "~5.9.3",
+    "vitest": "^5.0.0"
+  }
+}

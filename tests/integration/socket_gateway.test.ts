@@ -1,0 +1,517 @@
+import crypto from "node:crypto";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import dotenv from "dotenv";
+import { io as createClient, type Socket as ClientSocket } from "socket.io-client";
+import request from "supertest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  ClientToServerEvents,
+  ControlErrorPayloadSchema,
+  CreateRoomResponseSchema,
+  JoinRoomResponseSchema,
+  ParticipantLeftPayloadSchema,
+  RoomEndedPayloadSchema,
+  RoomLockedPayloadSchema,
+  RoomSnapshotEventSchema,
+  ServerToClientEvents,
+  SpeakerApprovedPrivatePayloadSchema,
+  SpeakerApprovedPublicPayloadSchema,
+  SpotlightUpdatedPayloadSchema,
+  type ClientToServerEventMap,
+  type ServerToClientEventMap,
+} from "@micrelay/contracts";
+import { createRealtimeServer, type RealtimeServerHandle } from "../../apps/api/src/app.js";
+import { parseEnv } from "../../apps/api/src/config/env.js";
+import { loadRoomPolicy, type RoomPolicy } from "../../apps/api/src/config/policy.js";
+import { createDatabase, type DatabaseHandle } from "../../apps/api/src/db/prisma.js";
+import { createLogger } from "../../apps/api/src/lib/logger.js";
+import { AuthService } from "../../apps/api/src/services/authService.js";
+import type { IMediaService } from "../../apps/api/src/services/media/MediaService.js";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
+dotenv.config({ path: path.join(REPO_ROOT, ".env") });
+
+const TEST_DB_URL = process.env.TEST_DATABASE_URL?.trim() ?? "";
+const TEST_JWT_SECRET = "socket-integration-jwt-secret-at-least-32-chars";
+const TEST_HMAC_SECRET = "socket-integration-hmac-secret-at-least-32-chars";
+
+type TypedClientSocket = ClientSocket<ServerToClientEventMap, ClientToServerEventMap>;
+
+let db: DatabaseHandle;
+let basePolicy: RoomPolicy;
+const activeClients: TypedClientSocket[] = [];
+const activeServers: RealtimeServerHandle[] = [];
+
+function createMockMediaService(): IMediaService {
+  return {
+    ensureRoom: vi.fn<IMediaService["ensureRoom"]>().mockResolvedValue(undefined),
+    createHostReceiveToken: vi
+      .fn<IMediaService["createHostReceiveToken"]>()
+      .mockResolvedValue({
+        livekitUrl: "wss://demo.livekit.cloud",
+        token: "mock-host-lk-jwt",
+        expiresAt: "2026-12-20T00:00:00.000Z",
+      }),
+    createSpeakerPublishToken: vi
+      .fn<IMediaService["createSpeakerPublishToken"]>()
+      .mockResolvedValue({
+        livekitUrl: "wss://demo.livekit.cloud",
+        token: "mock-speaker-lk-jwt",
+        expiresAt: "2026-12-19T23:30:00.000Z",
+      }),
+    revokeSpeakerPublish: vi
+      .fn<IMediaService["revokeSpeakerPublish"]>()
+      .mockResolvedValue(undefined),
+    removeParticipant: vi.fn<IMediaService["removeParticipant"]>().mockResolvedValue(undefined),
+    closeRoom: vi.fn<IMediaService["closeRoom"]>().mockResolvedValue(undefined),
+  };
+}
+
+async function startTestServer(opts?: {
+  disconnectGraceMsOverride?: number;
+  policyOverride?: RoomPolicy;
+}) {
+  const policy = opts?.policyOverride ?? basePolicy;
+  const authService = new AuthService({
+    sessionJwtSecret: TEST_JWT_SECRET,
+    inviteHmacSecret: TEST_HMAC_SECRET,
+    hostSessionTtlHours: policy.auth.host_session_ttl_hours,
+    projectorSessionTtlHours: policy.auth.projector_session_ttl_hours,
+    participantSessionTtlHours: policy.auth.participant_session_ttl_hours,
+  });
+
+  const server = createRealtimeServer({
+    env: parseEnv({
+      NODE_ENV: "test",
+      LOG_LEVEL: "silent",
+      PUBLIC_APP_URL: "https://micrelay.example",
+      DATABASE_URL: TEST_DB_URL,
+    }),
+    logger: createLogger("silent"),
+    prisma: db.prisma,
+    authService,
+    mediaService: createMockMediaService(),
+    policy,
+    disconnectGraceMsOverride: opts?.disconnectGraceMsOverride,
+  });
+
+  await new Promise<void>((resolve) => {
+    server.httpServer.listen(0, "127.0.0.1", () => resolve());
+  });
+  activeServers.push(server);
+
+  const address = server.httpServer.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  return { server, baseUrl };
+}
+
+function connectSocket(
+  baseUrl: string,
+  auth: { token: string; roomId: string }
+): TypedClientSocket {
+  const client: TypedClientSocket = createClient(baseUrl, {
+    transports: ["websocket"],
+    reconnection: false,
+    auth,
+  });
+  activeClients.push(client);
+  return client;
+}
+
+function waitForEvent<T>(socket: TypedClientSocket, event: string, timeoutMs = 4000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Timed out waiting for socket event "${event}"`));
+    }, timeoutMs);
+
+    (socket as unknown as { once: (ev: string, fn: (arg: T) => void) => void }).once(
+      event,
+      (payload: T) => {
+        clearTimeout(timer);
+        resolve(payload);
+      }
+    );
+  });
+}
+
+function waitForConnectError(socket: TypedClientSocket, timeoutMs = 4000): Promise<Error> {
+  return new Promise<Error>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error("Timed out waiting for connect_error"));
+    }, timeoutMs);
+
+    socket.once("connect_error", (err) => {
+      clearTimeout(timer);
+      resolve(err);
+    });
+  });
+}
+
+beforeAll(() => {
+  if (!TEST_DB_URL) {
+    throw new Error("TEST_DATABASE_URL must be configured for integration tests");
+  }
+  db = createDatabase(TEST_DB_URL);
+  basePolicy = loadRoomPolicy();
+});
+
+beforeEach(async () => {
+  await db.pool.query(
+    "TRUNCATE TABLE audit_logs, speaking_sessions, speaker_requests, participants, rooms RESTART IDENTITY CASCADE"
+  );
+});
+
+afterEach(async () => {
+  while (activeClients.length > 0) {
+    const c = activeClients.pop();
+    c?.disconnect();
+  }
+  while (activeServers.length > 0) {
+    const s = activeServers.pop();
+    if (s) {
+      await s.close();
+    }
+  }
+});
+
+afterAll(async () => {
+  if (db) {
+    await db.disconnect();
+  }
+});
+
+describe("SocketGateway (T1.3)", () => {
+  it("authenticates host/projector/participant handshakes and rejects invalid, cross-room, or removed tokens", async () => {
+    const { server, baseUrl } = await startTestServer();
+
+    const room1 = CreateRoomResponseSchema.parse(
+      (await request(server.app).post("/api/v1/rooms").send({ title: "Socket Hall 1" })).body
+    );
+    const room2 = CreateRoomResponseSchema.parse(
+      (await request(server.app).post("/api/v1/rooms").send({ title: "Socket Hall 2" })).body
+    );
+    const joined = JoinRoomResponseSchema.parse(
+      (
+        await request(server.app)
+          .post(`/api/v1/rooms/${room1.roomId}/join`)
+          .send({ publicCode: room1.publicCode, displayName: "Alice" })
+      ).body
+    );
+
+    // Invalid token -> rejected
+    const badClient = connectSocket(baseUrl, { token: "invalid-jwt", roomId: room1.roomId });
+    const badErr = await waitForConnectError(badClient);
+    expect(badErr.message).toBe("UNAUTHORIZED");
+
+    // Cross-room token -> rejected
+    const crossClient = connectSocket(baseUrl, {
+      token: joined.participantToken,
+      roomId: room2.roomId,
+    });
+    const crossErr = await waitForConnectError(crossClient);
+    expect(crossErr.message).toBe("FORBIDDEN");
+
+    // Valid host, projector, and participant all connect and receive initial room:snapshot
+    const hostSocket = connectSocket(baseUrl, { token: room1.hostToken, roomId: room1.roomId });
+    const hostSnapPromise = waitForEvent<unknown>(hostSocket, ServerToClientEvents.ROOM_SNAPSHOT);
+
+    const projSocket = connectSocket(baseUrl, {
+      token: room1.projectorToken,
+      roomId: room1.roomId,
+    });
+    const projSnapPromise = waitForEvent<unknown>(projSocket, ServerToClientEvents.ROOM_SNAPSHOT);
+
+    const partSocket = connectSocket(baseUrl, {
+      token: joined.participantToken,
+      roomId: room1.roomId,
+    });
+    const partSnapPromise = waitForEvent<unknown>(partSocket, ServerToClientEvents.ROOM_SNAPSHOT);
+
+    const [hostSnap, projSnap, partSnap] = await Promise.all([
+      hostSnapPromise,
+      projSnapPromise,
+      partSnapPromise,
+    ]);
+    expect(RoomSnapshotEventSchema.parse(hostSnap).snapshot.roomId).toBe(room1.roomId);
+    expect(RoomSnapshotEventSchema.parse(projSnap).snapshot.roomId).toBe(room1.roomId);
+    expect(RoomSnapshotEventSchema.parse(partSnap).snapshot.roomId).toBe(room1.roomId);
+
+    // On-demand resync via room:snapshot:request
+    const resyncPromise = waitForEvent<unknown>(partSocket, ServerToClientEvents.ROOM_SNAPSHOT);
+    partSocket.emit(ClientToServerEvents.ROOM_SNAPSHOT_REQUEST, { roomId: room1.roomId });
+    expect(RoomSnapshotEventSchema.parse(await resyncPromise).roomId).toBe(room1.roomId);
+
+    // Cross-room snapshot request emits control:error FORBIDDEN
+    const errPromise = waitForEvent<unknown>(partSocket, ServerToClientEvents.ERROR);
+    partSocket.emit(ClientToServerEvents.ROOM_SNAPSHOT_REQUEST, { roomId: room2.roomId });
+    expect(ControlErrorPayloadSchema.parse(await errPromise).code).toBe("FORBIDDEN");
+
+    // Removed participant rejected at handshake
+    await db.prisma.participant.update({
+      where: { id: joined.participantId },
+      data: { connectionState: "REMOVED" },
+    });
+    const removedClient = connectSocket(baseUrl, {
+      token: joined.participantToken,
+      roomId: room1.roomId,
+    });
+    expect((await waitForConnectError(removedClient)).message).toBe("PARTICIPANT_REMOVED");
+  });
+
+  it("isolates private speaker:grant tokens strictly to participant:<id> and relays host:level only to projector", async () => {
+    const { server, baseUrl } = await startTestServer();
+
+    const room = CreateRoomResponseSchema.parse(
+      (await request(server.app).post("/api/v1/rooms").send({ title: "Isolation Hall" })).body
+    );
+    const alice = JoinRoomResponseSchema.parse(
+      (
+        await request(server.app)
+          .post(`/api/v1/rooms/${room.roomId}/join`)
+          .send({ publicCode: room.publicCode, displayName: "Alice" })
+      ).body
+    );
+    const bob = JoinRoomResponseSchema.parse(
+      (
+        await request(server.app)
+          .post(`/api/v1/rooms/${room.roomId}/join`)
+          .send({ publicCode: room.publicCode, displayName: "Bob" })
+      ).body
+    );
+
+    const hostSocket = connectSocket(baseUrl, { token: room.hostToken, roomId: room.roomId });
+    const projSocket = connectSocket(baseUrl, { token: room.projectorToken, roomId: room.roomId });
+    const aliceSocket = connectSocket(baseUrl, {
+      token: alice.participantToken,
+      roomId: room.roomId,
+    });
+    const bobSocket = connectSocket(baseUrl, { token: bob.participantToken, roomId: room.roomId });
+
+    await Promise.all([
+      waitForEvent(hostSocket, ServerToClientEvents.ROOM_SNAPSHOT),
+      waitForEvent(projSocket, ServerToClientEvents.ROOM_SNAPSHOT),
+      waitForEvent(aliceSocket, ServerToClientEvents.ROOM_SNAPSHOT),
+      waitForEvent(bobSocket, ServerToClientEvents.ROOM_SNAPSHOT),
+    ]);
+
+    const leakedGrants: unknown[] = [];
+    hostSocket.on(ServerToClientEvents.SPEAKER_GRANT, (p) => leakedGrants.push(p));
+    projSocket.on(ServerToClientEvents.SPEAKER_GRANT, (p) => leakedGrants.push(p));
+    bobSocket.on(ServerToClientEvents.SPEAKER_GRANT, (p) => leakedGrants.push(p));
+
+    const aliceGrantPromise = waitForEvent<unknown>(aliceSocket, ServerToClientEvents.SPEAKER_GRANT);
+    const bobApprovedPromise = waitForEvent<unknown>(
+      bobSocket,
+      ServerToClientEvents.SPEAKER_APPROVED
+    );
+    const projApprovedPromise = waitForEvent<unknown>(
+      projSocket,
+      ServerToClientEvents.SPEAKER_APPROVED
+    );
+
+    server.socketGateway?.emitSpeakerApproved({
+      roomId: room.roomId,
+      roomStateVersion: 2,
+      sessionId: crypto.randomUUID(),
+      participantId: alice.participantId,
+      displayName: "Alice",
+      seatLabel: null,
+      maxSlotSeconds: 60,
+      armDeadlineAt: new Date(Date.now() + 30_000).toISOString(),
+      livekitToken: "secret-short-lived-speaker-token",
+      livekitUrl: "wss://demo.livekit.cloud",
+      tokenExpiresAt: new Date(Date.now() + 180_000).toISOString(),
+    });
+
+    const [aliceGrant, bobApproved, projApproved] = await Promise.all([
+      aliceGrantPromise,
+      bobApprovedPromise,
+      projApprovedPromise,
+    ]);
+
+    expect(SpeakerApprovedPrivatePayloadSchema.parse(aliceGrant).livekitToken).toBe(
+      "secret-short-lived-speaker-token"
+    );
+    expect(SpeakerApprovedPublicPayloadSchema.parse(bobApproved).participantId).toBe(
+      alice.participantId
+    );
+    expect(JSON.stringify(bobApproved)).not.toContain("secret-short-lived-speaker-token");
+    expect(JSON.stringify(projApproved)).not.toContain("secret-short-lived-speaker-token");
+    expect(leakedGrants).toHaveLength(0);
+
+    // host:level relays ONLY to projector sockets; non-host emitter rejected with FORBIDDEN
+    const bobLevels: unknown[] = [];
+    bobSocket.on(ServerToClientEvents.AUDIO_LEVEL, (p) => bobLevels.push(p));
+
+    const projLevelPromise = waitForEvent<{ level: number }>(
+      projSocket,
+      ServerToClientEvents.AUDIO_LEVEL
+    );
+    hostSocket.emit(ClientToServerEvents.HOST_LEVEL, { level: 0.65 });
+    expect((await projLevelPromise).level).toBe(0.65);
+    expect(bobLevels).toHaveLength(0);
+
+    const bobLevelErr = waitForEvent<unknown>(bobSocket, ServerToClientEvents.ERROR);
+    bobSocket.emit(ClientToServerEvents.HOST_LEVEL, { level: 0.5 });
+    expect(ControlErrorPayloadSchema.parse(await bobLevelErr).code).toBe("FORBIDDEN");
+  });
+
+  it("handles disconnect_grace_seconds cancellation on rapid reconnect and DB DISCONNECTED + participant:left on expiry", async () => {
+    const { server, baseUrl } = await startTestServer({ disconnectGraceMsOverride: 150 });
+
+    const room = CreateRoomResponseSchema.parse(
+      (await request(server.app).post("/api/v1/rooms").send({ title: "Presence Hall" })).body
+    );
+    const alice = JoinRoomResponseSchema.parse(
+      (
+        await request(server.app)
+          .post(`/api/v1/rooms/${room.roomId}/join`)
+          .send({ publicCode: room.publicCode, displayName: "Alice" })
+      ).body
+    );
+
+    const hostSocket = connectSocket(baseUrl, { token: room.hostToken, roomId: room.roomId });
+    await waitForEvent(hostSocket, ServerToClientEvents.ROOM_SNAPSHOT);
+
+    const leftEvents: unknown[] = [];
+    hostSocket.on(ServerToClientEvents.PARTICIPANT_LEFT, (p) => leftEvents.push(p));
+
+    // 1. Connect then disconnect and reconnect WITHIN 150ms grace -> no participant:left
+    const alice1 = connectSocket(baseUrl, {
+      token: alice.participantToken,
+      roomId: room.roomId,
+    });
+    await waitForEvent(alice1, ServerToClientEvents.ROOM_SNAPSHOT);
+    alice1.disconnect();
+
+    await new Promise((r) => setTimeout(r, 40));
+    const alice2 = connectSocket(baseUrl, {
+      token: alice.participantToken,
+      roomId: room.roomId,
+    });
+    await waitForEvent(alice2, ServerToClientEvents.ROOM_SNAPSHOT);
+
+    await new Promise((r) => setTimeout(r, 200));
+    expect(leftEvents).toHaveLength(0);
+    const stillConnected = await db.prisma.participant.findUnique({
+      where: { id: alice.participantId },
+    });
+    expect(stillConnected?.connectionState).toBe("CONNECTED");
+
+    // 2. Disconnect and stay gone past 150ms grace -> DB DISCONNECTED + participant:left
+    const leftPromise = waitForEvent<unknown>(hostSocket, ServerToClientEvents.PARTICIPANT_LEFT);
+    alice2.disconnect();
+
+    const leftPayload = ParticipantLeftPayloadSchema.parse(await leftPromise);
+    expect(leftPayload.participantId).toBe(alice.participantId);
+    expect(leftPayload.participantCount).toBe(0);
+
+    const afterExpiry = await db.prisma.participant.findUnique({
+      where: { id: alice.participantId },
+    });
+    expect(afterExpiry?.connectionState).toBe("DISCONNECTED");
+  });
+
+  it("enforces per-socket token bucket limits and broadcasts REST lock/spotlight/end with room cleanup", async () => {
+    const tightPolicy: RoomPolicy = {
+      ...basePolicy,
+      rate_limits: {
+        ...basePolicy.rate_limits,
+        socket_queue_events_per_10s: 2,
+      },
+    };
+    const { server, baseUrl } = await startTestServer({
+      policyOverride: tightPolicy,
+      disconnectGraceMsOverride: 200,
+    });
+
+    const room = CreateRoomResponseSchema.parse(
+      (await request(server.app).post("/api/v1/rooms").send({ title: "Broadcast Hall" })).body
+    );
+    const alice = JoinRoomResponseSchema.parse(
+      (
+        await request(server.app)
+          .post(`/api/v1/rooms/${room.roomId}/join`)
+          .send({ publicCode: room.publicCode, displayName: "Alice" })
+      ).body
+    );
+
+    const textReq = await db.prisma.speakerRequest.create({
+      data: {
+        roomId: room.roomId,
+        participantId: alice.participantId,
+        requestType: "TEXT",
+        textBody: "Live socket spotlight check",
+        status: "QUEUED",
+        sequenceNo: 1,
+        idempotencyKey: crypto.randomUUID(),
+      },
+    });
+
+    const hostSocket = connectSocket(baseUrl, { token: room.hostToken, roomId: room.roomId });
+    const aliceSocket = connectSocket(baseUrl, {
+      token: alice.participantToken,
+      roomId: room.roomId,
+    });
+    await Promise.all([
+      waitForEvent(hostSocket, ServerToClientEvents.ROOM_SNAPSHOT),
+      waitForEvent(aliceSocket, ServerToClientEvents.ROOM_SNAPSHOT),
+    ]);
+
+    // 1. Token bucket: 2 snapshot requests allowed, 3rd emits control:error RATE_LIMITED
+    const s1 = waitForEvent(aliceSocket, ServerToClientEvents.ROOM_SNAPSHOT);
+    aliceSocket.emit(ClientToServerEvents.ROOM_SNAPSHOT_REQUEST, { roomId: room.roomId });
+    await s1;
+
+    const s2 = waitForEvent(aliceSocket, ServerToClientEvents.ROOM_SNAPSHOT);
+    aliceSocket.emit(ClientToServerEvents.ROOM_SNAPSHOT_REQUEST, { roomId: room.roomId });
+    await s2;
+
+    const rateErrPromise = waitForEvent<unknown>(aliceSocket, ServerToClientEvents.ERROR);
+    aliceSocket.emit(ClientToServerEvents.ROOM_SNAPSHOT_REQUEST, { roomId: room.roomId });
+    expect(ControlErrorPayloadSchema.parse(await rateErrPromise).code).toBe("RATE_LIMITED");
+
+    // 2. REST POST /lock -> broadcasts room:locked
+    const lockEventPromise = waitForEvent<unknown>(aliceSocket, ServerToClientEvents.ROOM_LOCKED);
+    await request(server.app)
+      .post(`/api/v1/rooms/${room.roomId}/lock`)
+      .set("Authorization", `Bearer ${room.hostToken}`)
+      .send({ locked: true });
+    expect(RoomLockedPayloadSchema.parse(await lockEventPromise).locked).toBe(true);
+
+    // 3. REST POST /spotlight -> broadcasts spotlight:updated
+    const spotEventPromise = waitForEvent<unknown>(
+      aliceSocket,
+      ServerToClientEvents.SPOTLIGHT_UPDATED
+    );
+    await request(server.app)
+      .post(`/api/v1/rooms/${room.roomId}/spotlight`)
+      .set("Authorization", `Bearer ${room.hostToken}`)
+      .send({ requestId: textReq.id });
+    expect(SpotlightUpdatedPayloadSchema.parse(await spotEventPromise).spotlightQuestion?.id).toBe(
+      textReq.id
+    );
+
+    // 4. Alice disconnects (starts 200ms grace timer), then host ends room -> cancels grace timer,
+    //    emits room:ended, disconnects remaining sockets, and fires ZERO late participant:left
+    const lateLeftEvents: unknown[] = [];
+    hostSocket.on(ServerToClientEvents.PARTICIPANT_LEFT, (p) => lateLeftEvents.push(p));
+
+    aliceSocket.disconnect();
+    const endedEventPromise = waitForEvent<unknown>(hostSocket, ServerToClientEvents.ROOM_ENDED);
+    const hostDisconnectPromise = new Promise<string>((resolve) => {
+      hostSocket.once("disconnect", (reason) => resolve(reason));
+    });
+
+    await request(server.app)
+      .post(`/api/v1/rooms/${room.roomId}/end`)
+      .set("Authorization", `Bearer ${room.hostToken}`);
+
+    expect(RoomEndedPayloadSchema.parse(await endedEventPromise).roomId).toBe(room.roomId);
+    await hostDisconnectPromise;
+
+    await new Promise((r) => setTimeout(r, 260));
+    expect(lateLeftEvents).toHaveLength(0);
+  });
+});

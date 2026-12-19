@@ -1,0 +1,43 @@
+name: MicRelay CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  quality-gate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: micrelay
+          POSTGRES_PASSWORD: micrelay_dev
+          POSTGRES_DB: micrelay_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U micrelay -d micrelay_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://micrelay:micrelay_dev@localhost:5432/micrelay_test
+      TEST_DATABASE_URL: postgresql://micrelay:micrelay_dev@localhost:5432/micrelay_test
+      SESSION_JWT_SECRET: ci-only-secret-ci-only-secret-ci-only-secret
+      INVITE_HMAC_SECRET: ci-only-secret-ci-only-secret-ci-only-secret
+      LIVEKIT_URL: wss://ci.invalid
+      LIVEKIT_API_KEY: ci
+      LIVEKIT_API_SECRET: ci-only-secret-ci-only-secret-ci-only-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4          # version comes from "packageManager" in package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "pnpm"
+      - name: Install (frozen lockfile — no fallback)
+        run: pnpm install --frozen-lockfile
+      - name: Apply migrations (once T1.1 has committed them)
+        run: if [ -d database/prisma/migrations ]; then pnpm db:deploy && pnpm db:generate; fi
+      - name: Full gate (docs consistency, lint, typecheck, unit + integration incl. mutex race)
+        run: pnpm run gate

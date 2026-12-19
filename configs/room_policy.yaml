@@ -1,0 +1,42 @@
+# MicRelay Room, Session, Mutex & Rate-Limit Policy (Single Source of Truth)
+version: "1.1"
+
+room:
+  short_code_length: 6
+  short_code_alphabet: "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" # Ambiguous chars (0,O,1,I) omitted
+  invite_token_bytes: 24                                   # 192-bit cryptographic entropy
+  default_inactivity_ttl_minutes: 120                      # Provisional default; validate in pilot
+  max_participants_control_target: 200                     # Control-plane target (not proven until load-tested)
+  max_active_speakers: 1                                   # NON-NEGOTIABLE (ADR-004)
+  max_display_name_length: 40
+  max_text_question_length: 500
+
+speaking:
+  default_max_slot_seconds: 60                             # Configurable per room
+  approval_grace_seconds: 30                               # Approved speaker must ARM the mic (connect+publish muted track) within this window
+  disconnect_cut_seconds: 5                                # Cut an active speaker whose control socket stays gone this long
+  reaper_interval_ms: 1000                                 # Runs ONLY while a speaking session is active (lets serverless Postgres sleep)
+  cut_reconciliation_timeout_ms: 8000                      # Fail-closed timeout waiting for SFU unpublish confirmation (WAN headroom + 1 retry)
+  media_token_ttl_seconds: 180                             # TTL only limits the INITIAL connect window; revocation = revokeTokenTs (Cloud) + removeParticipant + webhook reaper
+  host_media_token_ttl_seconds: 900                        # Initial-connect window only; re-issued on demand (POST /media/host-token)
+
+auth:
+  host_session_ttl_hours: 12                               # Clamped to rooms.expires_at; clients persist the token
+  projector_session_ttl_hours: 12
+  participant_session_ttl_hours: 12
+
+rate_limits:
+  join_per_ip_per_minute: 30
+  code_lookup_per_ip_per_minute: 20
+  raise_hand_per_participant_per_minute: 5
+  text_question_per_participant_per_minute: 3
+  moderation_actions_per_host_per_minute: 120
+  socket_queue_events_per_10s: 5
+  socket_cut_events_per_10s: 10
+  socket_level_events_per_second: 10
+
+reconnect:
+  initial_backoff_ms: 500
+  max_backoff_ms: 15000
+  jitter_ratio: 0.35
+  disconnect_grace_seconds: 30                             # Clear disconnected participant state after grace window

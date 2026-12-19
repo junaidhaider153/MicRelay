@@ -1,0 +1,22 @@
+# MicRelay AI Agent Configuration (STRICTLY PHASE 5 / POST-MVP — ADR-008)
+# In MVP (Phases 0-4), enabled MUST remain false. Zero audio recording or STT by default.
+version: "1.0"
+
+post_mvp_voice_agent:
+  enabled: false                                           # MUST be false in MVP
+  phase_gate: "Phase 5"
+  framework: "livekit-agents"                              # Apache-2.0 LiveKit Agents SDK
+  requires_explicit_room_consent: true
+  requires_visible_projector_badge: true
+  store_raw_audio: false                                   # Ephemeral stream processing only
+  transcript_retention_hours: 24                           # Auto-purge unless organizer exports
+  capabilities:
+    live_projector_captions: true
+    text_question_deduplication: true
+    post_event_qa_digest: true
+    autonomous_speaker_approval: false                     # Human host ALWAYS controls the floor
+  grounded_output_policy:
+    cite_speaker_display_name_or_anonymous: true
+    cite_question_timestamp: true
+    abstain_on_low_asr_confidence: true
+    min_asr_confidence: 0.65

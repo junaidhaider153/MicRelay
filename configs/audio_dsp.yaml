@@ -1,0 +1,43 @@
+# MicRelay Audio Capture & Host DSP Configuration (Experimental Defaults — ADR-010)
+version: "1.0"
+
+capture:
+  channel_count: 1
+  echo_cancellation: true
+  noise_suppression: true
+  auto_gain_control: true
+  opus_target_bitrate_bps: 32000                           # Experimental sweet spot (RFC 7587: 16-40 kbps)
+  estimated_total_wire_kbps_range: [32, 44]                # ~4.0-5.5 kB/s including RTP/SRTP/UDP overhead
+  close_mic_prompt_inches: 3                               # UX heuristic, not universal acoustic guarantee
+
+host_dsp:
+  enabled_by_default: false                                # Keep bypassable until real-room validation (ADR-010)
+  high_pass_filter:
+    enabled: true
+    frequency_hz: 120                                      # Validate across 80-150 Hz
+    q: 0.707
+  noise_gate:
+    enabled: false                                         # Experimental; hard gate can clip word endings
+    threshold_dbfs: -42
+    attack_ms: 8
+    release_ms: 180
+    hysteresis_db: 4
+  compressor:
+    enabled: true
+    threshold_db: -18
+    knee_db: 12
+    ratio: 12                                              # DynamicsCompressorNode is NOT a brick-wall limiter
+    attack_sec: 0.003
+    release_sec: 0.15
+  master_gain:
+    default: 1.0
+    min: 0.0
+    max: 1.5
+
+telemetry_targets_provisional:
+  phone_to_pa_typical_ms: 300
+  phone_to_pa_p95_ms: 500
+  phone_to_pa_stretch_p95_ms: 200
+  host_cut_stop_audio_ms: 250
+  join_to_queue_cold_load_sec: 10
+  cross_network_success_rate: 0.98

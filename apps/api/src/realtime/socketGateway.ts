@@ -1,0 +1,905 @@
+import crypto from "node:crypto";
+import type { Server as HttpServer } from "node:http";
+import {
+  AudioLevelPayloadSchema,
+  ClientToServerEvents,
+  ControlErrorPayloadSchema,
+  ModerationCutPayloadSchema,
+  ParticipantJoinedPayloadSchema,
+  ParticipantLeftPayloadSchema,
+  QueueCancelPayloadSchema,
+  QueueRaiseHandPayloadSchema,
+  QueueSubmitTextPayloadSchema,
+  QueueUpdatedPayloadSchema,
+  RoomEndedPayloadSchema,
+  RoomJoinPayloadSchema,
+  RoomLockedPayloadSchema,
+  RoomSnapshotEventSchema,
+  ServerToClientEvents,
+  SocketAuthSchema,
+  SpeakerApprovedPrivatePayloadSchema,
+  SpeakerApprovedPublicPayloadSchema,
+  SpeakerEndedPayloadSchema,
+  SpeakerStartedPayloadSchema,
+  SpotlightUpdatedPayloadSchema,
+  TOKEN_AUDIENCES,
+  type ClientToServerEventMap,
+  type ErrorCode,
+  type QueueItem,
+  type RoomSnapshot,
+  type ServerToClientEventMap,
+  type SessionEndReason,
+} from "@micrelay/contracts";
+import type { Logger } from "pino";
+import { Server, type Socket } from "socket.io";
+import type { RoomPolicy } from "../config/policy.js";
+import type { PrismaClient } from "../generated/prisma/client.js";
+import { AppError } from "../lib/errors.js";
+import type { AuthService, VerifiedActor } from "../services/authService.js";
+import { TokenBucket } from "./tokenBucket.js";
+
+/** Control-plane JSON only (16 KiB cap blocks binary/audio frames over Socket.IO). */
+export const SOCKET_MAX_HTTP_BUFFER_SIZE = 16 * 1024;
+
+interface HandshakeError extends Error {
+  data: { code: ErrorCode };
+}
+
+function createHandshakeError(code: ErrorCode): HandshakeError {
+  const err = new Error(code) as HandshakeError;
+  err.data = { code };
+  return err;
+}
+
+export function roomChannel(roomId: string): string {
+  return `room:${roomId}`;
+}
+
+export function participantChannel(participantId: string): string {
+  return `participant:${participantId}`;
+}
+
+export function hostChannel(roomId: string): string {
+  return `host:${roomId}`;
+}
+
+export function projectorChannel(roomId: string): string {
+  return `projector:${roomId}`;
+}
+
+interface SocketData {
+  actor: VerifiedActor;
+}
+
+type TypedServer = Server<
+  ClientToServerEventMap,
+  ServerToClientEventMap,
+  Record<string, never>,
+  SocketData
+>;
+
+type TypedSocket = Socket<
+  ClientToServerEventMap,
+  ServerToClientEventMap,
+  Record<string, never>,
+  SocketData
+>;
+
+interface GraceTimerEntry {
+  roomId: string;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+export interface RoomBroadcaster {
+  emitRoomLocked(roomId: string, roomStateVersion: number, locked: boolean): void;
+  emitSpotlightUpdated(
+    roomId: string,
+    roomStateVersion: number,
+    spotlightQuestion: QueueItem | null
+  ): void;
+  emitRoomEnded(roomId: string, roomStateVersion: number): void;
+  emitQueueUpdated(roomId: string, roomStateVersion: number, queue: QueueItem[]): void;
+  emitSpeakerApproved(params: {
+    roomId: string;
+    roomStateVersion: number;
+    sessionId: string;
+    participantId: string;
+    displayName: string;
+    seatLabel: string | null;
+    maxSlotSeconds: number;
+    armDeadlineAt: string;
+    livekitToken: string;
+    livekitUrl: string;
+    tokenExpiresAt: string;
+  }): void;
+  emitSpeakerStarted(params: {
+    roomId: string;
+    roomStateVersion: number;
+    sessionId: string;
+    participantId: string;
+    trackLiveAt: string;
+    slotDeadlineAt: string;
+  }): void;
+  emitSpeakerEnded(params: {
+    roomId: string;
+    roomStateVersion: number;
+    sessionId: string;
+    participantId: string;
+    endReason: SessionEndReason;
+  }): void;
+  emitHostError(roomId: string, code: ErrorCode, message: string): void;
+  emitParticipantLeft(
+    roomId: string,
+    roomStateVersion: number,
+    participantId: string,
+    participantCount: number
+  ): void;
+  disconnectParticipant(participantId: string): void;
+}
+
+export interface SocketModerationHandlers {
+  onCut: (params: { roomId: string; idempotencyKey: string }) => Promise<unknown>;
+}
+
+export interface SocketQueueHandlers {
+  onRaiseHand: (params: {
+    roomId: string;
+    participantId: string;
+    idempotencyKey: string;
+  }) => Promise<unknown>;
+  onSubmitText: (params: {
+    roomId: string;
+    participantId: string;
+    idempotencyKey: string;
+    textBody: string;
+  }) => Promise<unknown>;
+  onCancel: (params: {
+    roomId: string;
+    participantId: string;
+    requestId: string;
+  }) => Promise<unknown>;
+}
+
+export interface SocketGatewayDeps {
+  httpServer: HttpServer;
+  prisma: PrismaClient;
+  authService: AuthService;
+  policy: RoomPolicy;
+  logger: Logger;
+  getSnapshot: (roomId: string) => Promise<RoomSnapshot>;
+  queueHandlers?: SocketQueueHandlers;
+  moderationHandlers?: SocketModerationHandlers;
+  disconnectGraceMsOverride?: number;
+}
+
+export class SocketGateway implements RoomBroadcaster {
+  private readonly io: TypedServer;
+  private readonly prisma: PrismaClient;
+  private readonly authService: AuthService;
+  private readonly policy: RoomPolicy;
+  private readonly logger: Logger;
+  private readonly getSnapshot: (roomId: string) => Promise<RoomSnapshot>;
+  private readonly queueHandlers?: SocketQueueHandlers;
+  private readonly moderationHandlers?: SocketModerationHandlers;
+  private readonly disconnectGraceMs: number;
+
+  private readonly activeParticipantSockets = new Map<string, Set<string>>();
+  private readonly disconnectGraceTimers = new Map<string, GraceTimerEntry>();
+  private readonly forceDisconnectedCounts = new Map<string, number>();
+  private readonly endedRooms = new Set<string>();
+  private closed = false;
+
+  constructor(deps: SocketGatewayDeps) {
+    this.prisma = deps.prisma;
+    this.authService = deps.authService;
+    this.policy = deps.policy;
+    this.logger = deps.logger;
+    this.getSnapshot = deps.getSnapshot;
+    this.queueHandlers = deps.queueHandlers;
+    this.moderationHandlers = deps.moderationHandlers;
+    this.disconnectGraceMs =
+      deps.disconnectGraceMsOverride ?? deps.policy.reconnect.disconnect_grace_seconds * 1000;
+
+    this.io = new Server(deps.httpServer, {
+      maxHttpBufferSize: SOCKET_MAX_HTTP_BUFFER_SIZE,
+      transports: ["websocket", "polling"],
+    });
+
+    this.registerAuthMiddleware();
+    this.registerConnectionHandlers();
+  }
+
+  private createMeta(roomId: string, roomStateVersion: number) {
+    return {
+      eventId: crypto.randomUUID(),
+      roomId,
+      roomStateVersion,
+      serverTimestamp: new Date().toISOString(),
+    };
+  }
+
+  private emitControlError(
+    socket: TypedSocket,
+    code: ErrorCode,
+    message: string,
+    idempotencyKey?: string
+  ): void {
+    const payload = ControlErrorPayloadSchema.parse({
+      code,
+      message,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    });
+    socket.emit(ServerToClientEvents.ERROR, payload);
+  }
+
+  private registerAuthMiddleware(): void {
+    this.io.use((socket, next) => {
+      void (async () => {
+        try {
+          const parsedAuth = SocketAuthSchema.safeParse(socket.handshake.auth);
+          if (!parsedAuth.success) {
+            next(createHandshakeError("UNAUTHORIZED"));
+            return;
+          }
+
+          const { token, roomId } = parsedAuth.data;
+          const actor = await this.authService.verifyToken(token, [
+            TOKEN_AUDIENCES.HOST,
+            TOKEN_AUDIENCES.PROJECTOR,
+            TOKEN_AUDIENCES.PARTICIPANT,
+          ]);
+
+          if (actor.roomId !== roomId) {
+            next(createHandshakeError("FORBIDDEN"));
+            return;
+          }
+
+          const room = await this.prisma.room.findUnique({
+            where: { id: roomId },
+            select: { id: true, status: true, expiresAt: true },
+          });
+          if (!room) {
+            next(createHandshakeError("ROOM_NOT_FOUND"));
+            return;
+          }
+          if (room.status === "ENDED" || room.expiresAt.getTime() <= Date.now()) {
+            next(createHandshakeError("ROOM_ENDED"));
+            return;
+          }
+
+          if (actor.role === "PARTICIPANT") {
+            const participant = await this.prisma.participant.findUnique({
+              where: { id: actor.participantId },
+              select: { roomId: true, connectionState: true },
+            });
+            if (!participant || participant.roomId !== roomId) {
+              next(createHandshakeError("UNAUTHORIZED"));
+              return;
+            }
+            if (
+              participant.connectionState === "REMOVED" ||
+              participant.connectionState === "BANNED"
+            ) {
+              next(createHandshakeError("PARTICIPANT_REMOVED"));
+              return;
+            }
+          }
+
+          socket.data.actor = actor;
+          next();
+        } catch (err) {
+          if (err instanceof AppError) {
+            next(createHandshakeError(err.code));
+            return;
+          }
+          this.logger.warn({ err }, "Socket handshake authentication error");
+          next(createHandshakeError("UNAUTHORIZED"));
+        }
+      })();
+    });
+  }
+
+  private registerConnectionHandlers(): void {
+    this.io.on("connection", (socket) => {
+      const actor = socket.data.actor;
+      if (!actor) {
+        socket.disconnect(true);
+        return;
+      }
+
+      const queueBucket = new TokenBucket({
+        capacity: this.policy.rate_limits.socket_queue_events_per_10s,
+        refillIntervalMs: 10_000,
+      });
+      const cutBucket = new TokenBucket({
+        capacity: this.policy.rate_limits.socket_cut_events_per_10s,
+        refillIntervalMs: 10_000,
+      });
+      const levelBucket = new TokenBucket({
+        capacity: this.policy.rate_limits.socket_level_events_per_second,
+        refillIntervalMs: 1_000,
+      });
+
+      void socket.join(roomChannel(actor.roomId));
+      if (actor.role === "PARTICIPANT") {
+        void socket.join(participantChannel(actor.participantId));
+      } else if (actor.role === "HOST") {
+        void socket.join(hostChannel(actor.roomId));
+      } else if (actor.role === "PROJECTOR") {
+        void socket.join(projectorChannel(actor.roomId));
+      }
+
+      // Track participant presence & cancel any pending disconnect grace timer.
+      let shouldBroadcastJoined = false;
+      if (actor.role === "PARTICIPANT") {
+        const hadGraceTimer = this.cancelParticipantGraceTimer(actor.participantId);
+        let sockets = this.activeParticipantSockets.get(actor.participantId);
+        const hadActiveSocket = Boolean(sockets && sockets.size > 0);
+        if (!sockets) {
+          sockets = new Set<string>();
+          this.activeParticipantSockets.set(actor.participantId, sockets);
+        }
+        sockets.add(socket.id);
+        shouldBroadcastJoined = !hadActiveSocket && !hadGraceTimer;
+      }
+
+      // Send authoritative initial snapshot (and participant:joined if newly connected).
+      void (async () => {
+        try {
+          if (actor.role === "PARTICIPANT") {
+            const now = new Date();
+            await this.prisma.participant.updateMany({
+              where: {
+                id: actor.participantId,
+                roomId: actor.roomId,
+                connectionState: { in: ["CONNECTED", "DISCONNECTED"] },
+              },
+              data: {
+                connectionState: "CONNECTED",
+                lastSeenAt: now,
+              },
+            });
+          }
+
+          await this.sendSnapshotToSocket(socket, actor.roomId);
+
+          if (actor.role === "PARTICIPANT" && shouldBroadcastJoined) {
+            await this.broadcastParticipantJoined(actor.roomId, actor.participantId);
+          }
+        } catch (err) {
+          this.logger.error({ err, roomId: actor.roomId }, "Error initializing socket connection");
+          this.emitControlError(socket, "INTERNAL_ERROR", "Failed to initialize room session");
+        }
+      })();
+
+      const handleSnapshotRequest = (rawPayload: unknown) => {
+        void (async () => {
+          try {
+            if (!queueBucket.tryConsume()) {
+              this.emitControlError(socket, "RATE_LIMITED", "Too many socket requests");
+              return;
+            }
+            const parsed = RoomJoinPayloadSchema.safeParse(rawPayload);
+            if (!parsed.success) {
+              this.emitControlError(socket, "VALIDATION_ERROR", "Invalid room payload");
+              return;
+            }
+            if (parsed.data.roomId !== actor.roomId) {
+              this.emitControlError(socket, "FORBIDDEN", "Cannot request snapshot for another room");
+              return;
+            }
+            await this.sendSnapshotToSocket(socket, actor.roomId);
+          } catch (err) {
+            this.logger.error({ err, roomId: actor.roomId }, "Error handling snapshot request");
+            this.emitControlError(socket, "INTERNAL_ERROR", "Failed to fetch room snapshot");
+          }
+        })();
+      };
+
+      socket.on(ClientToServerEvents.ROOM_JOIN, handleSnapshotRequest);
+      socket.on(ClientToServerEvents.ROOM_SNAPSHOT_REQUEST, handleSnapshotRequest);
+
+      // Participant queue events (raise-hand, submit-text, cancel)
+      socket.on(ClientToServerEvents.QUEUE_RAISE_HAND, (rawPayload: unknown) => {
+        void (async () => {
+          let idempotencyKey: string | undefined;
+          try {
+            if (!this.queueHandlers) {
+              this.emitControlError(socket, "INTERNAL_ERROR", "Queue service is unavailable");
+              return;
+            }
+            if (actor.role !== "PARTICIPANT") {
+              this.emitControlError(socket, "FORBIDDEN", "Only participants may raise a hand");
+              return;
+            }
+            if (!queueBucket.tryConsume()) {
+              this.emitControlError(socket, "RATE_LIMITED", "Too many queue requests");
+              return;
+            }
+            const parsed = QueueRaiseHandPayloadSchema.safeParse(rawPayload);
+            if (!parsed.success) {
+              this.emitControlError(socket, "VALIDATION_ERROR", "Invalid raise-hand payload");
+              return;
+            }
+            idempotencyKey = parsed.data.idempotencyKey;
+            await this.queueHandlers.onRaiseHand({
+              roomId: actor.roomId,
+              participantId: actor.participantId,
+              idempotencyKey,
+            });
+          } catch (err) {
+            if (err instanceof AppError) {
+              this.emitControlError(socket, err.code, err.message, idempotencyKey);
+              return;
+            }
+            this.logger.error({ err, roomId: actor.roomId }, "Error handling queue:raise-hand");
+            this.emitControlError(socket, "INTERNAL_ERROR", "Failed to raise hand", idempotencyKey);
+          }
+        })();
+      });
+
+      socket.on(ClientToServerEvents.QUEUE_SUBMIT_TEXT, (rawPayload: unknown) => {
+        void (async () => {
+          let idempotencyKey: string | undefined;
+          try {
+            if (!this.queueHandlers) {
+              this.emitControlError(socket, "INTERNAL_ERROR", "Queue service is unavailable");
+              return;
+            }
+            if (actor.role !== "PARTICIPANT") {
+              this.emitControlError(socket, "FORBIDDEN", "Only participants may submit questions");
+              return;
+            }
+            if (!queueBucket.tryConsume()) {
+              this.emitControlError(socket, "RATE_LIMITED", "Too many queue requests");
+              return;
+            }
+            const parsed = QueueSubmitTextPayloadSchema.safeParse(rawPayload);
+            if (!parsed.success) {
+              this.emitControlError(socket, "VALIDATION_ERROR", "Invalid text question payload");
+              return;
+            }
+            idempotencyKey = parsed.data.idempotencyKey;
+            await this.queueHandlers.onSubmitText({
+              roomId: actor.roomId,
+              participantId: actor.participantId,
+              idempotencyKey,
+              textBody: parsed.data.textBody,
+            });
+          } catch (err) {
+            if (err instanceof AppError) {
+              this.emitControlError(socket, err.code, err.message, idempotencyKey);
+              return;
+            }
+            this.logger.error({ err, roomId: actor.roomId }, "Error handling queue:submit-text");
+            this.emitControlError(
+              socket,
+              "INTERNAL_ERROR",
+              "Failed to submit text question",
+              idempotencyKey
+            );
+          }
+        })();
+      });
+
+      socket.on(ClientToServerEvents.QUEUE_CANCEL, (rawPayload: unknown) => {
+        void (async () => {
+          try {
+            if (!this.queueHandlers) {
+              this.emitControlError(socket, "INTERNAL_ERROR", "Queue service is unavailable");
+              return;
+            }
+            if (actor.role !== "PARTICIPANT") {
+              this.emitControlError(socket, "FORBIDDEN", "Only participants may cancel requests");
+              return;
+            }
+            if (!queueBucket.tryConsume()) {
+              this.emitControlError(socket, "RATE_LIMITED", "Too many queue requests");
+              return;
+            }
+            const parsed = QueueCancelPayloadSchema.safeParse(rawPayload);
+            if (!parsed.success) {
+              this.emitControlError(socket, "VALIDATION_ERROR", "Invalid cancel payload");
+              return;
+            }
+            await this.queueHandlers.onCancel({
+              roomId: actor.roomId,
+              participantId: actor.participantId,
+              requestId: parsed.data.requestId,
+            });
+          } catch (err) {
+            if (err instanceof AppError) {
+              this.emitControlError(socket, err.code, err.message);
+              return;
+            }
+            this.logger.error({ err, roomId: actor.roomId }, "Error handling queue:cancel");
+            this.emitControlError(socket, "INTERNAL_ERROR", "Failed to cancel request");
+          }
+        })();
+      });
+
+      // Host emergency cut over control socket (HOST only, cutBucket 10/10s)
+      socket.on(ClientToServerEvents.MODERATION_CUT, (rawPayload: unknown) => {
+        void (async () => {
+          let idempotencyKey: string | undefined;
+          try {
+            if (!this.moderationHandlers) {
+              this.emitControlError(socket, "INTERNAL_ERROR", "Moderation service is unavailable");
+              return;
+            }
+            if (actor.role !== "HOST") {
+              this.emitControlError(socket, "FORBIDDEN", "Only hosts may cut the active speaker");
+              return;
+            }
+            if (!cutBucket.tryConsume()) {
+              this.emitControlError(socket, "RATE_LIMITED", "Too many cut requests");
+              return;
+            }
+            const parsed = ModerationCutPayloadSchema.safeParse(rawPayload);
+            if (!parsed.success) {
+              this.emitControlError(socket, "VALIDATION_ERROR", "Invalid cut payload");
+              return;
+            }
+            idempotencyKey = parsed.data.idempotencyKey;
+            await this.moderationHandlers.onCut({
+              roomId: actor.roomId,
+              idempotencyKey,
+            });
+          } catch (err) {
+            if (err instanceof AppError) {
+              this.emitControlError(socket, err.code, err.message, idempotencyKey);
+              return;
+            }
+            this.logger.error({ err, roomId: actor.roomId }, "Error handling moderation:cut");
+            this.emitControlError(
+              socket,
+              "INTERNAL_ERROR",
+              "Failed to cut active speaker",
+              idempotencyKey
+            );
+          }
+        })();
+      });
+
+      // P1 optional: numeric audio meter relay (0..1 only, host -> projector sockets only)
+      socket.on(ClientToServerEvents.HOST_LEVEL, (rawPayload: unknown) => {
+        try {
+          if (actor.role !== "HOST") {
+            this.emitControlError(socket, "FORBIDDEN", "Only host sockets may emit audio levels");
+            return;
+          }
+          if (!levelBucket.tryConsume()) {
+            return; // Silently drop excess high-frequency meter ticks
+          }
+          const parsed = AudioLevelPayloadSchema.safeParse(rawPayload);
+          if (!parsed.success) {
+            this.emitControlError(socket, "VALIDATION_ERROR", "Invalid audio level payload");
+            return;
+          }
+          this.io
+            .to(projectorChannel(actor.roomId))
+            .emit(ServerToClientEvents.AUDIO_LEVEL, parsed.data);
+        } catch (err) {
+          this.logger.warn({ err, roomId: actor.roomId }, "Error relaying host audio level");
+        }
+      });
+
+      socket.on("disconnect", () => {
+        if (actor.role !== "PARTICIPANT") {
+          return;
+        }
+
+        const sockets = this.activeParticipantSockets.get(actor.participantId);
+        if (sockets) {
+          sockets.delete(socket.id);
+          if (sockets.size === 0) {
+            // Delete empty Set entry immediately to prevent unbounded Map growth.
+            this.activeParticipantSockets.delete(actor.participantId);
+          } else {
+            return; // Still connected via another tab/socket.
+          }
+        }
+
+        // Suppress grace timer and duplicate participant:left if evicted via kick/ban.
+        const forcedRemaining = this.forceDisconnectedCounts.get(actor.participantId);
+        if (forcedRemaining !== undefined) {
+          if (forcedRemaining <= 1) {
+            this.forceDisconnectedCounts.delete(actor.participantId);
+          } else {
+            this.forceDisconnectedCounts.set(actor.participantId, forcedRemaining - 1);
+          }
+          return;
+        }
+
+        if (this.closed || this.endedRooms.has(actor.roomId)) {
+          return;
+        }
+
+        this.scheduleDisconnectGrace(actor.roomId, actor.participantId);
+      });
+    });
+  }
+
+  private async sendSnapshotToSocket(socket: TypedSocket, roomId: string): Promise<void> {
+    const snapshot = await this.getSnapshot(roomId);
+    const event = RoomSnapshotEventSchema.parse({
+      ...this.createMeta(roomId, snapshot.version),
+      snapshot,
+    });
+    socket.emit(ServerToClientEvents.ROOM_SNAPSHOT, event);
+  }
+
+  private async broadcastParticipantJoined(roomId: string, participantId: string): Promise<void> {
+    const [room, participant, participantCount] = await Promise.all([
+      this.prisma.room.findUnique({ where: { id: roomId }, select: { version: true, status: true } }),
+      this.prisma.participant.findUnique({
+        where: { id: participantId },
+        select: { id: true, displayName: true, seatLabel: true, connectionState: true },
+      }),
+      this.prisma.participant.count({
+        where: { roomId, connectionState: "CONNECTED" },
+      }),
+    ]);
+
+    if (!room || room.status === "ENDED" || !participant) {
+      return;
+    }
+
+    const payload = ParticipantJoinedPayloadSchema.parse({
+      ...this.createMeta(roomId, room.version),
+      participant,
+      participantCount,
+    });
+    this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.PARTICIPANT_JOINED, payload);
+  }
+
+  private cancelParticipantGraceTimer(participantId: string): boolean {
+    const existing = this.disconnectGraceTimers.get(participantId);
+    if (!existing) return false;
+    clearTimeout(existing.timer);
+    this.disconnectGraceTimers.delete(participantId);
+    return true;
+  }
+
+  private cancelRoomGraceTimers(roomId: string): void {
+    for (const [participantId, entry] of this.disconnectGraceTimers.entries()) {
+      if (entry.roomId === roomId) {
+        clearTimeout(entry.timer);
+        this.disconnectGraceTimers.delete(participantId);
+      }
+    }
+  }
+
+  private scheduleDisconnectGrace(roomId: string, participantId: string): void {
+    this.cancelParticipantGraceTimer(participantId);
+
+    const timer = setTimeout(() => {
+      this.disconnectGraceTimers.delete(participantId);
+
+      void (async () => {
+        try {
+          if (this.closed || this.endedRooms.has(roomId)) {
+            return;
+          }
+          if (this.isParticipantConnected(participantId)) {
+            return;
+          }
+
+          const updated = await this.prisma.participant.updateMany({
+            where: {
+              id: participantId,
+              roomId,
+              connectionState: "CONNECTED",
+            },
+            data: {
+              connectionState: "DISCONNECTED",
+              lastSeenAt: new Date(),
+            },
+          });
+
+          if (updated.count === 0) {
+            return;
+          }
+
+          const [room, participantCount] = await Promise.all([
+            this.prisma.room.findUnique({
+              where: { id: roomId },
+              select: { version: true, status: true },
+            }),
+            this.prisma.participant.count({
+              where: { roomId, connectionState: "CONNECTED" },
+            }),
+          ]);
+
+          if (!room || room.status === "ENDED" || this.endedRooms.has(roomId)) {
+            return;
+          }
+
+          const payload = ParticipantLeftPayloadSchema.parse({
+            ...this.createMeta(roomId, room.version),
+            participantId,
+            participantCount,
+          });
+          this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.PARTICIPANT_LEFT, payload);
+        } catch (err) {
+          this.logger.error(
+            { err, roomId, participantId },
+            "Error processing participant disconnect grace expiry"
+          );
+        }
+      })();
+    }, this.disconnectGraceMs);
+
+    this.disconnectGraceTimers.set(participantId, { roomId, timer });
+  }
+
+  isParticipantConnected(participantId: string): boolean {
+    const sockets = this.activeParticipantSockets.get(participantId);
+    return Boolean(sockets && sockets.size > 0);
+  }
+
+  emitRoomLocked(roomId: string, roomStateVersion: number, locked: boolean): void {
+    const payload = RoomLockedPayloadSchema.parse({
+      ...this.createMeta(roomId, roomStateVersion),
+      locked,
+    });
+    this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.ROOM_LOCKED, payload);
+  }
+
+  emitSpotlightUpdated(
+    roomId: string,
+    roomStateVersion: number,
+    spotlightQuestion: QueueItem | null
+  ): void {
+    const payload = SpotlightUpdatedPayloadSchema.parse({
+      ...this.createMeta(roomId, roomStateVersion),
+      spotlightQuestion,
+    });
+    this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.SPOTLIGHT_UPDATED, payload);
+  }
+
+  /**
+   * Broadcasts `room:ended`, cancels any pending disconnect-grace timers for participants
+   * in that room, and disconnects room sockets so stale connections cannot linger.
+   */
+  emitRoomEnded(roomId: string, roomStateVersion: number): void {
+    this.endedRooms.add(roomId);
+    this.cancelRoomGraceTimers(roomId);
+
+    const payload = RoomEndedPayloadSchema.parse(this.createMeta(roomId, roomStateVersion));
+    this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.ROOM_ENDED, payload);
+    this.io.in(roomChannel(roomId)).disconnectSockets(false);
+  }
+
+  emitQueueUpdated(roomId: string, roomStateVersion: number, queue: QueueItem[]): void {
+    const payload = QueueUpdatedPayloadSchema.parse({
+      ...this.createMeta(roomId, roomStateVersion),
+      queue,
+    });
+    this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.QUEUE_UPDATED, payload);
+  }
+
+  /**
+   * SECURITY INVARIANT (ADR-003, ADR-015):
+   * - `speaker:grant` (WITH livekitToken) goes EXCLUSIVELY to `participant:<participantId>`.
+   * - `speaker:approved` (ZERO token fields) goes to `room:<roomId>`.
+   */
+  emitSpeakerApproved(params: {
+    roomId: string;
+    roomStateVersion: number;
+    sessionId: string;
+    participantId: string;
+    displayName: string;
+    seatLabel: string | null;
+    maxSlotSeconds: number;
+    armDeadlineAt: string;
+    livekitToken: string;
+    livekitUrl: string;
+    tokenExpiresAt: string;
+  }): void {
+    const base = {
+      ...this.createMeta(params.roomId, params.roomStateVersion),
+      sessionId: params.sessionId,
+      participantId: params.participantId,
+      displayName: params.displayName,
+      seatLabel: params.seatLabel,
+      maxSlotSeconds: params.maxSlotSeconds,
+      armDeadlineAt: params.armDeadlineAt,
+    };
+
+    const privatePayload = SpeakerApprovedPrivatePayloadSchema.parse({
+      ...base,
+      livekitToken: params.livekitToken,
+      livekitUrl: params.livekitUrl,
+      tokenExpiresAt: params.tokenExpiresAt,
+    });
+    this.io
+      .to(participantChannel(params.participantId))
+      .emit(ServerToClientEvents.SPEAKER_GRANT, privatePayload);
+
+    const publicPayload = SpeakerApprovedPublicPayloadSchema.parse(base);
+    this.io.to(roomChannel(params.roomId)).emit(ServerToClientEvents.SPEAKER_APPROVED, publicPayload);
+  }
+
+  emitSpeakerStarted(params: {
+    roomId: string;
+    roomStateVersion: number;
+    sessionId: string;
+    participantId: string;
+    trackLiveAt: string;
+    slotDeadlineAt: string;
+  }): void {
+    const payload = SpeakerStartedPayloadSchema.parse({
+      ...this.createMeta(params.roomId, params.roomStateVersion),
+      sessionId: params.sessionId,
+      participantId: params.participantId,
+      trackLiveAt: params.trackLiveAt,
+      slotDeadlineAt: params.slotDeadlineAt,
+    });
+    this.io.to(roomChannel(params.roomId)).emit(ServerToClientEvents.SPEAKER_STARTED, payload);
+  }
+
+  emitSpeakerEnded(params: {
+    roomId: string;
+    roomStateVersion: number;
+    sessionId: string;
+    participantId: string;
+    endReason: SessionEndReason;
+  }): void {
+    const payload = SpeakerEndedPayloadSchema.parse({
+      ...this.createMeta(params.roomId, params.roomStateVersion),
+      sessionId: params.sessionId,
+      participantId: params.participantId,
+      endReason: params.endReason,
+    });
+    this.io.to(roomChannel(params.roomId)).emit(ServerToClientEvents.SPEAKER_ENDED, payload);
+  }
+
+  emitHostError(roomId: string, code: ErrorCode, message: string): void {
+    const payload = ControlErrorPayloadSchema.parse({ code, message });
+    this.io.to(hostChannel(roomId)).emit(ServerToClientEvents.ERROR, payload);
+  }
+
+  emitParticipantLeft(
+    roomId: string,
+    roomStateVersion: number,
+    participantId: string,
+    participantCount: number
+  ): void {
+    const payload = ParticipantLeftPayloadSchema.parse({
+      ...this.createMeta(roomId, roomStateVersion),
+      participantId,
+      participantCount,
+    });
+    this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.PARTICIPANT_LEFT, payload);
+  }
+
+  /**
+   * Immediately evicts all sockets for a kicked/banned participant, cancels any pending
+   * disconnect-grace timer, and suppresses duplicate participant:left emission.
+   */
+  disconnectParticipant(participantId: string): void {
+    this.cancelParticipantGraceTimer(participantId);
+    const activeCount = this.activeParticipantSockets.get(participantId)?.size ?? 0;
+    this.activeParticipantSockets.delete(participantId);
+    if (activeCount > 0) {
+      const existing = this.forceDisconnectedCounts.get(participantId) ?? 0;
+      this.forceDisconnectedCounts.set(participantId, existing + activeCount);
+    }
+    this.io.in(participantChannel(participantId)).disconnectSockets(true);
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    for (const entry of this.disconnectGraceTimers.values()) {
+      clearTimeout(entry.timer);
+    }
+    this.disconnectGraceTimers.clear();
+    this.activeParticipantSockets.clear();
+    this.forceDisconnectedCounts.clear();
+
+    await new Promise<void>((resolve) => {
+      void this.io.close(() => resolve());
+    });
+  }
+}

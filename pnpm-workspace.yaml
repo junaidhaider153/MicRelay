@@ -1,0 +1,13 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+
+# Supply-chain hygiene (pnpm >= 10.16): do not install versions published in the last 7 days (minutes).
+minimumReleaseAge: 10080
+
+# pnpm 10 blocks dependency postinstall scripts by default. Allow ONLY these (Prisma engines + esbuild binaries).
+onlyBuiltDependencies:
+  - prisma
+  - "@prisma/engines"
+  - "@prisma/client"
+  - esbuild

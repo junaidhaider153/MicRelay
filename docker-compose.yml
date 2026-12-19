@@ -1,0 +1,39 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: micrelay-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: micrelay
+      POSTGRES_PASSWORD: micrelay_dev
+      POSTGRES_DB: micrelay
+    ports:
+      - "5432:5432"
+    volumes:
+      - micrelay_pgdata:/var/lib/postgresql/data
+      - ./infrastructure/postgres/init-test-db.sql:/docker-entrypoint-initdb.d/10-test-db.sql:ro   # creates empty micrelay_test (safe)
+      # NOTE: do NOT mount ./database/sql into /docker-entrypoint-initdb.d — it would run before tables exist and crash
+      # the container. DB invariants ship as their own Prisma migration via `pnpm db:init`.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U micrelay -d micrelay"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Optional self-hosted LiveKit SFU (Phase 2/4 pilot — start with: docker compose --profile selfhosted up -d)
+  livekit:
+    image: livekit/livekit-server:latest   # TODO(T4.3): pin an exact tag before any real deployment
+    container_name: micrelay-livekit
+    profiles: ["selfhosted"]
+    restart: unless-stopped
+    command: --config /etc/livekit.yaml
+    ports:
+      - "7880:7880/tcp"       # HTTP/WebSocket signaling API
+      - "7881:7881/tcp"       # WebRTC over TCP fallback
+      - "7882:7882/udp"       # Optional single-port UDP mux
+      - "50000-50100:50000-50100/udp"  # Expand to 50000-60000/udp in production VPS
+    volumes:
+      - ./infrastructure/livekit/livekit.yaml:/etc/livekit.yaml:ro
+
+volumes:
+  micrelay_pgdata:

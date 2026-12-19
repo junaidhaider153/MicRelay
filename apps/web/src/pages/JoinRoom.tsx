@@ -1,0 +1,1292 @@
+import {
+  LIMITS,
+  type RoomLookupResponse,
+  type RoomSnapshot,
+  type SessionEndReason,
+} from "@micrelay/contracts";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useParams } from "react-router";
+import { HoldToTalkButton } from "../components/HoldToTalkButton.js";
+import { ApiClientError, defaultApiClient, type ApiClient } from "../lib/apiClient.js";
+import {
+  connectSpeakerPublisher,
+  type ConnectSpeakerPublisherOptions,
+  type SpeakerRoomConnection,
+} from "../lib/livekitClient.js";
+import {
+  clearParticipantSession,
+  consumeInviteTokenFromHash,
+  loadParticipantSession,
+  saveParticipantSession,
+  type StoredParticipantSession,
+} from "../lib/session.js";
+import {
+  connectControlSocket,
+  reconcileSnapshot,
+  shouldClearSpeakerSessionOnSnapshot,
+  type ControlSocketCallbacks,
+  type ControlSocketHandle,
+  type SocketConnectionStatus,
+} from "../lib/socketClient.js";
+
+export interface JoinRoomProps {
+  apiClient?: ApiClient;
+  connectSpeakerAudio?: (options: ConnectSpeakerPublisherOptions) => Promise<SpeakerRoomConnection>;
+  connectSocket?: (
+    roomId: string,
+    token: string,
+    callbacks: ControlSocketCallbacks
+  ) => ControlSocketHandle;
+}
+
+interface ActiveSpeakerGrant {
+  sessionId: string;
+  participantId: string;
+  armDeadlineAt: string;
+  maxSlotSeconds: number;
+  livekitToken: string;
+  livekitUrl: string;
+  tokenExpiresAt: string;
+}
+
+type TurnPhase = "IDLE" | "APPROVED_READY" | "ARMING" | "ARMED";
+
+interface WakeLockSentinelLike {
+  release: () => Promise<void>;
+}
+
+interface WakeLockNavigator {
+  wakeLock?: {
+    request: (type: "screen") => Promise<WakeLockSentinelLike>;
+  };
+}
+
+function generateIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "00000000-0000-4000-8000-000000000000";
+}
+
+function formatCountdown(targetIso: string | null, nowMs: number): string {
+  if (!targetIso) return "00:00";
+  const remainingSec = Math.max(0, Math.ceil((Date.parse(targetIso) - nowMs) / 1000));
+  const mins = Math.floor(remainingSec / 60);
+  const secs = remainingSec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function isPermissionDeniedError(err: unknown): boolean {
+  if (err instanceof Error) {
+    return (
+      err.name === "NotAllowedError" ||
+      err.name === "PermissionDeniedError" ||
+      err.name === "SecurityError"
+    );
+  }
+  return false;
+}
+
+function describeEndReason(reason: SessionEndReason): string {
+  switch (reason) {
+    case "HOST_CUT":
+      return "Your turn ended — the host muted your mic.";
+    case "PARTICIPANT_FINISHED":
+      return "You finished speaking. Thanks for your question!";
+    case "TIMEOUT":
+      return "Your speaking time limit ended.";
+    case "GRACE_EXPIRED":
+      return "Mic arming timed out. Raise your hand again if you still want to speak.";
+    case "DISCONNECT":
+      return "Your turn ended after a connection drop.";
+    case "PARTICIPANT_REMOVED":
+      return "You were removed from the room by the host.";
+    case "ROOM_ENDED":
+      return "This room has ended.";
+    case "SERVER_RECOVERY":
+    case "MEDIA_GRANT_FAILED":
+    default:
+      return "Your speaking turn ended.";
+  }
+}
+
+export function JoinRoom({
+  apiClient = defaultApiClient,
+  connectSpeakerAudio = connectSpeakerPublisher,
+  connectSocket = connectControlSocket,
+}: JoinRoomProps) {
+  const { code = "" } = useParams<{ code: string }>();
+  const normalizedCode = code.trim().toUpperCase();
+
+  // Consume `#t=<inviteToken>` once on mount and strip the fragment from the URL immediately.
+  const inviteTokenRef = useRef<string | null>(consumeInviteTokenFromHash());
+
+  const [roomInfo, setRoomInfo] = useState<RoomLookupResponse | null>(null);
+  const [roomEnded, setRoomEnded] = useState(false);
+  const [loadingRoom, setLoadingRoom] = useState(true);
+  const [participant, setParticipant] = useState<StoredParticipantSession | null>(null);
+  const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
+  const [socketStatus, setSocketStatus] = useState<SocketConnectionStatus>("disconnected");
+
+  // Step 1 form fields
+  const [displayName, setDisplayName] = useState("");
+  const [seatLabel, setSeatLabel] = useState("");
+  const [joining, setJoining] = useState(false);
+
+  // Step 2 queue & text question state
+  const [textQuestion, setTextQuestion] = useState("");
+  const [submittingVoice, setSubmittingVoice] = useState(false);
+  const [submittingText, setSubmittingText] = useState(false);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+
+  // Step 3 arm-then-talk state
+  const [turnPhase, setTurnPhase] = useState<TurnPhase>("IDLE");
+  const [activeGrant, setActiveGrant] = useState<ActiveSpeakerGrant | null>(null);
+  const [isTransmitting, setIsTransmitting] = useState(false);
+  const [micDeniedOpen, setMicDeniedOpen] = useState(false);
+  const [finishing, setFinishing] = useState(false);
+
+  // Notices & clock
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const mountedRef = useRef(true);
+  const socketRef = useRef<ControlSocketHandle | null>(null);
+  const speakerRoomRef = useRef<SpeakerRoomConnection | null>(null);
+  const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
+  const activeGrantRef = useRef<ActiveSpeakerGrant | null>(null);
+  const grantGenerationRef = useRef(0);
+  const participantRef = useRef<StoredParticipantSession | null>(null);
+
+  activeGrantRef.current = activeGrant;
+  participantRef.current = participant;
+
+  const releaseWakeLock = useCallback(async () => {
+    const sentinel = wakeLockRef.current;
+    wakeLockRef.current = null;
+    if (!sentinel) return;
+    try {
+      await sentinel.release();
+    } catch {
+      // Best-effort wake lock release.
+    }
+  }, []);
+
+  const acquireWakeLock = useCallback(
+    async (expectedGeneration: number) => {
+      try {
+        const nav = navigator as unknown as WakeLockNavigator;
+        if (!nav.wakeLock || typeof nav.wakeLock.request !== "function") {
+          return;
+        }
+        const sentinel = await nav.wakeLock.request("screen");
+        if (!mountedRef.current || grantGenerationRef.current !== expectedGeneration) {
+          try {
+            await sentinel.release();
+          } catch {
+            // Ignore release error.
+          }
+          return;
+        }
+        const prev = wakeLockRef.current;
+        wakeLockRef.current = sentinel;
+        if (prev && prev !== sentinel) {
+          try {
+            await prev.release();
+          } catch {
+            // Ignore.
+          }
+        }
+      } catch {
+        // Best-effort: unsupported browser, low-power mode, or background tab never blocks arming.
+      }
+    },
+    []
+  );
+
+  /**
+   * Immediately invalidates any in-flight or active speaker media session,
+   * disconnects LiveKit, releases Wake Lock, and clears in-memory speaker tokens.
+   */
+  const teardownSpeakerMedia = useCallback(async () => {
+    grantGenerationRef.current += 1;
+    activeGrantRef.current = null;
+
+    if (mountedRef.current) {
+      setActiveGrant(null);
+      setTurnPhase("IDLE");
+      setIsTransmitting(false);
+      setMicDeniedOpen(false);
+    }
+
+    const room = speakerRoomRef.current;
+    speakerRoomRef.current = null;
+    if (room) {
+      await room.disconnect().catch(() => undefined);
+    }
+
+    await releaseWakeLock();
+  }, [releaseWakeLock]);
+
+  const handleTerminalRoomEnd = useCallback(
+    (targetRoomId: string) => {
+      clearParticipantSession(targetRoomId);
+      void teardownSpeakerMedia();
+      const sock = socketRef.current;
+      socketRef.current = null;
+      if (sock) {
+        sock.disconnect();
+      }
+      if (mountedRef.current) {
+        setRoomEnded(true);
+        setSocketStatus("disconnected");
+        setRoomInfo((prev) => (prev ? { ...prev, status: "ENDED" } : prev));
+        setSnapshot((prev) =>
+          prev
+            ? { ...prev, status: "ENDED", activeSpeaker: null, spotlightQuestion: null }
+            : prev
+        );
+      }
+    },
+    [teardownSpeakerMedia]
+  );
+
+  // Countdown tick whenever this participant is approved or armed.
+  const isMyActiveTurn =
+    Boolean(participant) &&
+    (turnPhase !== "IDLE" || snapshot?.activeSpeaker?.participantId === participant?.participantId);
+
+  useEffect(() => {
+    if (!isMyActiveTurn) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [isMyActiveTurn]);
+
+  // Step 0: Lookup room by publicCode & attempt stored participant session restore.
+  useEffect(() => {
+    mountedRef.current = true;
+    let cancelled = false;
+
+    async function bootstrapRoom() {
+      if (!normalizedCode) {
+        setLoadingRoom(false);
+        setErrorMessage("Missing room code.");
+        return;
+      }
+
+      setLoadingRoom(true);
+      setErrorMessage(null);
+
+      try {
+        const lookup = await apiClient.lookupRoom(normalizedCode);
+        if (cancelled || !mountedRef.current) return;
+        setRoomInfo(lookup);
+
+        if (lookup.status === "ENDED") {
+          clearParticipantSession(lookup.roomId);
+          setRoomEnded(true);
+          return;
+        }
+
+        // Attempt returning-attendee session restore from localStorage.
+        const saved = loadParticipantSession(lookup.roomId);
+        if (saved) {
+          try {
+            const snap = await apiClient.getRoomSnapshot(lookup.roomId, saved.participantToken);
+            if (cancelled || !mountedRef.current) return;
+            if (snap.status === "ENDED") {
+              clearParticipantSession(lookup.roomId);
+              setRoomEnded(true);
+              setSnapshot(snap);
+              return;
+            }
+            setParticipant(saved);
+            setSnapshot(snap);
+          } catch (err) {
+            if (cancelled || !mountedRef.current) return;
+            if (err instanceof ApiClientError && (err.status === 401 || err.status === 403)) {
+              clearParticipantSession(lookup.roomId);
+              if (err.code === "PARTICIPANT_REMOVED") {
+                setNoticeMessage("Your previous session was removed by the host.");
+              }
+            } else {
+              // Network hiccup: keep stored token and let user retry or reconnect.
+              setErrorMessage(
+                err instanceof Error ? err.message : "Unable to restore room session"
+              );
+            }
+          }
+        }
+      } catch (err) {
+        if (cancelled || !mountedRef.current) return;
+        setErrorMessage(err instanceof Error ? err.message : "Room not found");
+      } finally {
+        if (!cancelled && mountedRef.current) {
+          setLoadingRoom(false);
+        }
+      }
+    }
+
+    void bootstrapRoom();
+
+    return () => {
+      cancelled = true;
+      mountedRef.current = false;
+      void teardownSpeakerMedia();
+    };
+  }, [apiClient, normalizedCode, teardownSpeakerMedia]);
+
+  // Authenticated Control-Plane Socket.IO (only after participant joins/restores and room is not ended).
+  useEffect(() => {
+    const roomId = roomInfo?.roomId;
+    const token = participant?.participantToken;
+    const myParticipantId = participant?.participantId;
+    if (!roomId || !token || !myParticipantId || roomEnded) {
+      return;
+    }
+
+    const socket = connectSocket(roomId, token, {
+      onStatusChange: (status) => {
+        if (mountedRef.current) setSocketStatus(status);
+      },
+      onSnapshot: (snap) => {
+        if (!mountedRef.current) return;
+        setSnapshot((prev) => reconcileSnapshot(prev, snap));
+        if (snap.status === "ENDED") {
+          handleTerminalRoomEnd(roomId);
+        } else if (
+          shouldClearSpeakerSessionOnSnapshot(
+            snap,
+            myParticipantId,
+            activeGrantRef.current?.sessionId ?? null
+          )
+        ) {
+          // Server snapshot confirms we are no longer active speaker (or session changed while offline):
+          // immediately tear down local media and never restore stale APPROVED/SPEAKING state.
+          void teardownSpeakerMedia();
+          setNoticeMessage("Your speaking turn ended while reconnecting.");
+        }
+      },
+      onParticipantCountChange: (participantCount, version) => {
+        if (!mountedRef.current) return;
+        setSnapshot((prev) => (prev ? { ...prev, participantCount, version } : prev));
+      },
+      onQueueUpdated: (queue, version) => {
+        if (!mountedRef.current) return;
+        setSnapshot((prev) => (prev ? { ...prev, queue, version } : prev));
+      },
+      onSpeakerApprovedPublic: (ev) => {
+        if (!mountedRef.current) return;
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                version: ev.roomStateVersion,
+                activeSpeaker: {
+                  sessionId: ev.sessionId,
+                  participantId: ev.participantId,
+                  displayName: ev.displayName,
+                  seatLabel: ev.seatLabel,
+                  startedAt: ev.serverTimestamp,
+                  armDeadlineAt: ev.armDeadlineAt,
+                  trackLiveAt: null,
+                  slotDeadlineAt: null,
+                },
+              }
+            : prev
+        );
+      },
+      onSpeakerGrantPrivate: (grant) => {
+        if (!mountedRef.current) return;
+        if (grant.participantId !== myParticipantId) return;
+
+        // Tear down any leftover LiveKit connection before arming the new grant.
+        const prevRoom = speakerRoomRef.current;
+        speakerRoomRef.current = null;
+        if (prevRoom) {
+          void prevRoom.disconnect().catch(() => undefined);
+        }
+
+        grantGenerationRef.current += 1;
+        const nextGrant: ActiveSpeakerGrant = {
+          sessionId: grant.sessionId,
+          participantId: grant.participantId,
+          armDeadlineAt: grant.armDeadlineAt,
+          maxSlotSeconds: grant.maxSlotSeconds,
+          livekitToken: grant.livekitToken,
+          livekitUrl: grant.livekitUrl,
+          tokenExpiresAt: grant.tokenExpiresAt,
+        };
+        activeGrantRef.current = nextGrant;
+        setActiveGrant(nextGrant);
+        setTurnPhase("APPROVED_READY");
+        setIsTransmitting(false);
+        setMicDeniedOpen(false);
+        setNoticeMessage(null);
+        setErrorMessage(null);
+
+        try {
+          if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+            navigator.vibrate(120);
+          }
+        } catch {
+          // Best-effort vibration cue.
+        }
+      },
+      onSpeakerStarted: (ev) => {
+        if (!mountedRef.current) return;
+        setSnapshot((prev) =>
+          prev && prev.activeSpeaker?.sessionId === ev.sessionId
+            ? {
+                ...prev,
+                version: ev.roomStateVersion,
+                activeSpeaker: {
+                  ...prev.activeSpeaker,
+                  trackLiveAt: ev.trackLiveAt,
+                  slotDeadlineAt: ev.slotDeadlineAt,
+                },
+              }
+            : prev
+        );
+      },
+      onSpeakerEnded: (ev) => {
+        if (!mountedRef.current) return;
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: ev.endReason === "ROOM_ENDED" ? "ENDED" : "OPEN",
+                version: ev.roomStateVersion,
+                activeSpeaker: null,
+              }
+            : prev
+        );
+
+        if (ev.participantId === myParticipantId) {
+          void teardownSpeakerMedia();
+          setNoticeMessage(describeEndReason(ev.endReason));
+        }
+      },
+      onSpotlightUpdated: (spotlightQuestion, version) => {
+        if (!mountedRef.current) return;
+        setSnapshot((prev) => (prev ? { ...prev, spotlightQuestion, version } : prev));
+      },
+      onRoomLocked: (locked, version) => {
+        if (!mountedRef.current) return;
+        setSnapshot((prev) => (prev ? { ...prev, locked, version } : prev));
+      },
+      onRoomEnded: (version) => {
+        if (!mountedRef.current) return;
+        setSnapshot((prev) =>
+          prev
+            ? { ...prev, status: "ENDED", activeSpeaker: null, spotlightQuestion: null, version }
+            : prev
+        );
+        handleTerminalRoomEnd(roomId);
+      },
+      onTerminalDisconnect: (code) => {
+        if (!mountedRef.current) return;
+        if (code === "ROOM_ENDED") {
+          handleTerminalRoomEnd(roomId);
+          return;
+        }
+        if (code === "PARTICIPANT_REMOVED" || code === "UNAUTHORIZED") {
+          void teardownSpeakerMedia();
+          clearParticipantSession(roomId);
+          setParticipant(null);
+          setSnapshot(null);
+          setNoticeMessage(
+            code === "PARTICIPANT_REMOVED"
+              ? "You were removed from the room by the host."
+              : "Your session expired. Please rejoin."
+          );
+        }
+      },
+      onControlError: (err) => {
+        if (!mountedRef.current) return;
+        if (err.code === "PARTICIPANT_REMOVED" || err.code === "UNAUTHORIZED") {
+          void teardownSpeakerMedia();
+          clearParticipantSession(roomId);
+          setParticipant(null);
+          setSnapshot(null);
+          setNoticeMessage(
+            err.code === "PARTICIPANT_REMOVED"
+              ? "You were removed from the room by the host."
+              : "Your session expired. Please rejoin."
+          );
+          return;
+        }
+        setErrorMessage(err.message);
+      },
+    });
+    socketRef.current = socket;
+
+    return () => {
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [connectSocket, handleTerminalRoomEnd, participant, roomEnded, roomInfo?.roomId, teardownSpeakerMedia]);
+
+  const handleJoinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!roomInfo || joining) return;
+    const trimmedName = displayName.trim();
+    if (trimmedName.length < 1) {
+      setErrorMessage("Please enter your display name.");
+      return;
+    }
+
+    setJoining(true);
+    setErrorMessage(null);
+    setNoticeMessage(null);
+
+    try {
+      const joined = await apiClient.joinRoom(roomInfo.roomId, {
+        ...(inviteTokenRef.current ? { inviteToken: inviteTokenRef.current } : {}),
+        publicCode: roomInfo.publicCode,
+        displayName: trimmedName,
+        ...(seatLabel.trim().length > 0 ? { seatLabel: seatLabel.trim() } : {}),
+      });
+
+      if (!mountedRef.current) return;
+
+      const stored: StoredParticipantSession = {
+        participantId: joined.participantId,
+        participantToken: joined.participantToken,
+        displayName: trimmedName,
+      };
+      saveParticipantSession(roomInfo.roomId, stored);
+      setParticipant(stored);
+      setSnapshot(joined.snapshot);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setErrorMessage(err instanceof Error ? err.message : "Failed to join room");
+    } finally {
+      if (mountedRef.current) setJoining(false);
+    }
+  };
+
+  const handleRaiseHand = async () => {
+    if (!roomInfo || !participant || submittingVoice) return;
+    setSubmittingVoice(true);
+    setErrorMessage(null);
+    setNoticeMessage(null);
+
+    try {
+      const { snapshot: nextSnap } = await apiClient.createRequest(
+        roomInfo.roomId,
+        participant.participantToken,
+        {
+          idempotencyKey: generateIdempotencyKey(),
+          requestType: "VOICE",
+        }
+      );
+      if (mountedRef.current) setSnapshot(nextSnap);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err instanceof ApiClientError && err.code === "PARTICIPANT_REMOVED") {
+        void teardownSpeakerMedia();
+        clearParticipantSession(roomInfo.roomId);
+        setParticipant(null);
+        setSnapshot(null);
+        setNoticeMessage("You were removed from the room by the host.");
+        return;
+      }
+      setErrorMessage(err instanceof Error ? err.message : "Unable to raise hand");
+    } finally {
+      if (mountedRef.current) setSubmittingVoice(false);
+    }
+  };
+
+  const handleSubmitText = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!roomInfo || !participant || submittingText) return;
+    const trimmed = textQuestion.trim();
+    if (trimmed.length === 0) {
+      setErrorMessage("Please type a question before sending.");
+      return;
+    }
+
+    setSubmittingText(true);
+    setErrorMessage(null);
+
+    try {
+      const { snapshot: nextSnap } = await apiClient.createRequest(
+        roomInfo.roomId,
+        participant.participantToken,
+        {
+          idempotencyKey: generateIdempotencyKey(),
+          requestType: "TEXT",
+          textBody: trimmed,
+        }
+      );
+      if (mountedRef.current) {
+        setSnapshot(nextSnap);
+        setTextQuestion("");
+        setNoticeMessage("Question sent to the host.");
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setErrorMessage(err instanceof Error ? err.message : "Unable to send text question");
+    } finally {
+      if (mountedRef.current) setSubmittingText(false);
+    }
+  };
+
+  const handleCancelRequest = async (requestId: string) => {
+    if (!roomInfo || !participant || cancellingId) return;
+    setCancellingId(requestId);
+    setErrorMessage(null);
+
+    try {
+      const nextSnap = await apiClient.cancelRequest(
+        roomInfo.roomId,
+        participant.participantToken,
+        requestId
+      );
+      if (mountedRef.current) setSnapshot(nextSnap);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setErrorMessage(err instanceof Error ? err.message : "Unable to cancel request");
+    } finally {
+      if (mountedRef.current) setCancellingId(null);
+    }
+  };
+
+  const handleEnableMic = async () => {
+    const grant = activeGrantRef.current;
+    if (!grant || turnPhase === "ARMING" || turnPhase === "ARMED") return;
+
+    const myGeneration = grantGenerationRef.current;
+    const mySessionId = grant.sessionId;
+
+    setTurnPhase("ARMING");
+    setErrorMessage(null);
+    setMicDeniedOpen(false);
+
+    // Best-effort screen Wake Lock while speaker is armed.
+    void acquireWakeLock(myGeneration);
+
+    try {
+      const connection = await connectSpeakerAudio({
+        livekitUrl: grant.livekitUrl,
+        token: grant.livekitToken,
+        onDisconnected: () => {
+          if (grantGenerationRef.current !== myGeneration) {
+            return;
+          }
+          speakerRoomRef.current = null;
+          void releaseWakeLock();
+          if (mountedRef.current) {
+            setIsTransmitting(false);
+            // If we still hold a grant (e.g., temporary drop before server cut), drop back to APPROVED_READY.
+            if (activeGrantRef.current?.sessionId === mySessionId) {
+              setTurnPhase("APPROVED_READY");
+              setErrorMessage("Audio connection dropped. Tap Enable Mic to reconnect or Finish.");
+            } else {
+              setTurnPhase("IDLE");
+            }
+          }
+        },
+      });
+
+      // Mid-flight cancellation guard: if speaker:ended, room:ended, removal, or unmount
+      // occurred while connectSpeakerPublisher() was resolving, immediately tear down.
+      if (
+        !mountedRef.current ||
+        grantGenerationRef.current !== myGeneration ||
+        activeGrantRef.current?.sessionId !== mySessionId
+      ) {
+        await connection.disconnect().catch(() => undefined);
+        await releaseWakeLock();
+        return;
+      }
+
+      speakerRoomRef.current = connection;
+      setTurnPhase("ARMED");
+      setIsTransmitting(false);
+    } catch (err) {
+      await releaseWakeLock();
+
+      if (
+        !mountedRef.current ||
+        grantGenerationRef.current !== myGeneration ||
+        activeGrantRef.current?.sessionId !== mySessionId
+      ) {
+        return;
+      }
+
+      setTurnPhase("APPROVED_READY");
+      if (isPermissionDeniedError(err)) {
+        setMicDeniedOpen(true);
+      } else {
+        setErrorMessage(
+          err instanceof Error ? err.message : "Unable to access microphone or connect audio."
+        );
+      }
+    }
+  };
+
+  const handleTransmitChange = useCallback((transmitting: boolean) => {
+    setIsTransmitting(transmitting);
+    const room = speakerRoomRef.current;
+    if (!room) return;
+    void room.setTransmitting(transmitting).catch((err: unknown) => {
+      if (mountedRef.current) {
+        setIsTransmitting(false);
+        setErrorMessage(err instanceof Error ? err.message : "Unable to toggle microphone");
+      }
+    });
+  }, []);
+
+  const handleFinishSpeaking = async () => {
+    if (!roomInfo || !participant || finishing) return;
+    setFinishing(true);
+    setErrorMessage(null);
+
+    // Immediately silence & disconnect local media first, then confirm with the server.
+    await teardownSpeakerMedia();
+
+    try {
+      const nextSnap = await apiClient.finishSpeaking(
+        roomInfo.roomId,
+        participant.participantToken,
+        generateIdempotencyKey()
+      );
+      if (mountedRef.current) {
+        setSnapshot(nextSnap);
+        setNoticeMessage("You finished speaking. Thanks for your question!");
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setErrorMessage(err instanceof Error ? err.message : "Failed to finish speaking turn");
+    } finally {
+      if (mountedRef.current) setFinishing(false);
+    }
+  };
+
+  // Compute queue rank & active state
+  const myParticipantId = participant?.participantId ?? null;
+  const queuedVoice = (snapshot?.queue ?? []).filter(
+    (item) => item.requestType === "VOICE" && item.status === "QUEUED"
+  );
+  const myVoiceRequest = myParticipantId
+    ? (snapshot?.queue ?? []).find(
+        (item) =>
+          item.participantId === myParticipantId &&
+          item.requestType === "VOICE" &&
+          (item.status === "QUEUED" || item.status === "APPROVED" || item.status === "SPEAKING")
+      ) ?? null
+    : null;
+  const myVoiceRank =
+    myVoiceRequest && myVoiceRequest.status === "QUEUED"
+      ? queuedVoice.findIndex((item) => item.id === myVoiceRequest.id) + 1
+      : 0;
+  const myTextRequests = myParticipantId
+    ? (snapshot?.queue ?? []).filter(
+        (item) =>
+          item.participantId === myParticipantId &&
+          item.requestType === "TEXT" &&
+          item.status === "QUEUED"
+      )
+    : [];
+
+  const isEnded = roomEnded || snapshot?.status === "ENDED" || roomInfo?.status === "ENDED";
+  const isReloadedActiveSpeaker =
+    !isEnded &&
+    Boolean(myParticipantId) &&
+    snapshot?.activeSpeaker?.participantId === myParticipantId &&
+    activeGrant === null &&
+    turnPhase === "IDLE";
+
+  // Global UX Rule #1: single explicit connection state pill
+  const statePill = (() => {
+    if (isEnded) return "Ended";
+    if (!participant) return "Connecting";
+    if (isTransmitting) return "Speaking";
+    if (turnPhase === "ARMED" || turnPhase === "APPROVED_READY" || turnPhase === "ARMING") {
+      return "Approved";
+    }
+    if (isReloadedActiveSpeaker) return "Approved";
+    if (socketStatus === "reconnecting") return "Reconnecting";
+    if (socketStatus === "disconnected") return "Disconnected";
+    if (socketStatus === "connecting") return "Connecting";
+    if (myVoiceRequest) return "Waiting";
+    return "Connected";
+  })();
+
+  if (loadingRoom) {
+    return (
+      <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-4 px-5 py-8">
+        <p className="text-center text-sm text-slate-300">Loading room {normalizedCode}…</p>
+      </main>
+    );
+  }
+
+  if (!roomInfo) {
+    return (
+      <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-4 px-5 py-8">
+        <h1 className="text-2xl font-bold text-white">Room Not Found</h1>
+        <p className="text-sm text-slate-300">
+          {errorMessage ?? `Could not find room code ${normalizedCode}.`}
+        </p>
+      </main>
+    );
+  }
+
+  // Terminal Room Ended screen (no rejoin, no reconnect)
+  if (isEnded) {
+    return (
+      <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-4 px-5 py-8 text-center">
+        <span
+          data-testid="connection-pill"
+          className="mx-auto rounded-full bg-slate-700 px-3 py-1 text-xs font-bold text-slate-200"
+        >
+          Ended
+        </span>
+        <h1 className="text-2xl font-bold text-white" dir="auto">
+          {snapshot?.title ?? roomInfo.title}
+        </h1>
+        <section className="rounded-2xl border border-slate-800 bg-slate-900/90 p-6">
+          <h2 className="text-lg font-bold text-white">This room has ended</h2>
+          <p className="mt-1 text-sm text-slate-400">
+            The host has closed this session. All microphone and room connections have been shut
+            down.
+          </p>
+        </section>
+      </main>
+    );
+  }
+
+  // Step 1 — Join Card (no participant token yet)
+  if (!participant) {
+    return (
+      <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-5 px-5 py-8">
+        <header className="flex flex-col gap-1">
+          <span className="font-mono text-xs uppercase tracking-widest text-emerald-400">
+            Room {roomInfo.publicCode}
+          </span>
+          <h1 className="text-2xl font-bold text-white" dir="auto">
+            {roomInfo.title}
+          </h1>
+          <p className="text-xs text-slate-400">
+            No account needed. Your microphone stays off until the host approves your turn and you
+            allow browser microphone access.
+          </p>
+        </header>
+
+        {noticeMessage && (
+          <div
+            role="status"
+            className="rounded-xl border border-amber-500/40 bg-amber-950/60 px-4 py-3 text-sm text-amber-100"
+          >
+            {noticeMessage}
+          </div>
+        )}
+
+        {errorMessage && (
+          <div
+            role="alert"
+            className="rounded-xl border border-red-500/40 bg-red-950/70 px-4 py-3 text-sm text-red-200"
+          >
+            {errorMessage}
+          </div>
+        )}
+
+        {roomInfo.status === "ENDED" ? (
+          <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-5 text-sm text-slate-300">
+            This room has ended.
+          </div>
+        ) : (
+          <form
+            onSubmit={(e) => void handleJoinSubmit(e)}
+            className="flex flex-col gap-4 rounded-2xl border border-slate-800 bg-slate-900/90 p-5"
+          >
+            {roomInfo.locked && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-950/50 px-3 py-2 text-xs text-amber-200">
+                This room is currently locked by the host.
+              </div>
+            )}
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="attendee-name" className="text-xs font-medium text-slate-300">
+                Display Name
+              </label>
+              <input
+                id="attendee-name"
+                type="text"
+                required
+                dir="auto"
+                minLength={1}
+                maxLength={LIMITS.displayNameMax}
+                placeholder="e.g. Ayesha / طارق"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                className="min-h-12 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-base text-white"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="attendee-seat" className="text-xs font-medium text-slate-300">
+                Seat / Row (optional)
+              </label>
+              <input
+                id="attendee-seat"
+                type="text"
+                dir="auto"
+                maxLength={LIMITS.seatLabelMax}
+                placeholder="e.g. Row 4"
+                value={seatLabel}
+                onChange={(e) => setSeatLabel(e.target.value)}
+                className="min-h-12 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-base text-white"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={joining || roomInfo.locked || displayName.trim().length === 0}
+              className="min-h-14 w-full rounded-xl bg-emerald-500 px-5 py-3 text-base font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
+            >
+              {joining ? "Joining Room…" : "Join Room"}
+            </button>
+          </form>
+        )}
+      </main>
+    );
+  }
+
+  // Authenticated Attendee View (Step 2 Waiting Room / Step 3a Enable Mic / Step 3b Hold-to-Talk)
+  const otherActiveSpeaker =
+    snapshot?.activeSpeaker && snapshot.activeSpeaker.participantId !== participant.participantId
+      ? snapshot.activeSpeaker
+      : null;
+
+  return (
+    <main className="mx-auto flex min-h-dvh max-w-md flex-col gap-4 px-4 py-5 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+      {/* Header & Connection State Pill */}
+      <header className="flex items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/90 px-4 py-3">
+        <div className="min-w-0">
+          <h1 className="truncate text-base font-bold text-white" dir="auto">
+            {snapshot?.title ?? roomInfo.title}
+          </h1>
+          <p className="truncate text-xs text-slate-400" dir="auto">
+            Joined as <strong className="text-slate-200">{participant.displayName}</strong>
+          </p>
+        </div>
+        <span
+          data-testid="connection-pill"
+          className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold ${
+            statePill === "Speaking"
+              ? "bg-red-600 text-white"
+              : statePill === "Approved"
+                ? "bg-emerald-500 text-slate-950"
+                : statePill === "Connected" || statePill === "Waiting"
+                  ? "bg-emerald-500/20 text-emerald-300"
+                  : "bg-amber-500/20 text-amber-200"
+          }`}
+        >
+          {statePill}
+        </span>
+      </header>
+
+      {noticeMessage && (
+        <div
+          role="status"
+          className="rounded-xl border border-emerald-500/40 bg-emerald-950/60 px-4 py-3 text-sm text-emerald-100"
+        >
+          {noticeMessage}
+        </div>
+      )}
+
+      {errorMessage && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-500/40 bg-red-950/70 px-4 py-3 text-sm text-red-200"
+        >
+          {errorMessage}
+        </div>
+      )}
+
+      {/* Room Ended State */}
+      {isEnded ? (
+        <section className="rounded-2xl border border-slate-800 bg-slate-900/90 p-6 text-center">
+          <h2 className="text-lg font-bold text-white">Room Ended</h2>
+          <p className="mt-1 text-sm text-slate-400">
+            This session has ended. Thank you for participating.
+          </p>
+        </section>
+      ) : isReloadedActiveSpeaker ? (
+        /* Stranded-Turn Recovery Card after page reload while activeSpeaker */
+        <section className="flex flex-col gap-4 rounded-2xl border border-amber-500/50 bg-amber-950/40 p-5">
+          <div>
+            <div className="text-xs font-bold uppercase tracking-wider text-amber-300">
+              Page Reloaded Mid-Turn
+            </div>
+            <h2 className="mt-1 text-lg font-bold text-white">
+              Your microphone connection was cleared on reload
+            </h2>
+            <p className="mt-1 text-sm text-amber-100">
+              For security, browser microphone tokens are not saved across refreshes. Tap{" "}
+              <strong>Finish</strong> to release the floor cleanly, or ask the host to re-approve
+              your turn.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={finishing}
+            onClick={() => void handleFinishSpeaking()}
+            className="min-h-14 w-full rounded-xl bg-amber-400 px-5 py-3 text-base font-bold text-slate-950 hover:bg-amber-300 disabled:opacity-50"
+          >
+            {finishing ? "Finishing Turn…" : "Finish Turn"}
+          </button>
+        </section>
+      ) : turnPhase === "APPROVED_READY" || turnPhase === "ARMING" ? (
+        /* Step 3a — Approved: Enable Mic Gesture */
+        <section className="flex flex-col gap-4 rounded-2xl border-2 border-emerald-400 bg-emerald-950/40 p-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="rounded-full bg-emerald-500 px-2.5 py-0.5 text-xs font-bold uppercase text-slate-950">
+              Host approved your turn
+            </span>
+            <span className="font-mono text-sm font-semibold text-emerald-200">
+              {formatCountdown(activeGrant?.armDeadlineAt ?? null, nowMs)}
+            </span>
+          </div>
+
+          <div>
+            <h2 className="text-xl font-bold text-white">Allow browser microphone access</h2>
+            <p className="mt-1 text-sm text-slate-200">
+              Tap <strong>ENABLE MIC</strong> below to connect muted. You will only transmit audio
+              while holding the talk button.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={turnPhase === "ARMING"}
+            onClick={() => void handleEnableMic()}
+            className="min-h-16 w-full rounded-2xl bg-emerald-400 px-6 py-4 text-lg font-extrabold tracking-wide text-slate-950 shadow-lg shadow-emerald-500/30 hover:bg-emerald-300 disabled:opacity-50"
+          >
+            {turnPhase === "ARMING" ? "CONNECTING MIC…" : "ENABLE MIC"}
+          </button>
+
+          <button
+            type="button"
+            disabled={finishing}
+            onClick={() => void handleFinishSpeaking()}
+            className="min-h-12 w-full rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+          >
+            Cancel Turn
+          </button>
+        </section>
+      ) : turnPhase === "ARMED" ? (
+        /* Step 3b — Armed: Hold-to-Talk (PTT) */
+        <section className="flex flex-col gap-4 rounded-2xl border-2 border-emerald-400/80 bg-slate-900/95 p-5">
+          <div className="flex items-center justify-between gap-2">
+            <span
+              className={`rounded-full px-3 py-1 text-xs font-bold uppercase ${
+                isTransmitting
+                  ? "bg-red-600 text-white motion-safe:animate-pulse"
+                  : "bg-emerald-500/20 text-emerald-300"
+              }`}
+            >
+              {isTransmitting ? "ON AIR — SPEAKING" : "You Have the Mic!"}
+            </span>
+            <span className="font-mono text-sm text-slate-200" data-testid="turn-countdown">
+              {snapshot?.activeSpeaker?.slotDeadlineAt
+                ? formatCountdown(snapshot.activeSpeaker.slotDeadlineAt, nowMs)
+                : activeGrant
+                  ? `${activeGrant.maxSlotSeconds}s max`
+                  : ""}
+            </span>
+          </div>
+
+          <p className="text-center text-sm font-medium text-emerald-200">
+            {isTransmitting ? "Live — speak clearly now" : "Mic ready — hold to talk"}
+          </p>
+          <p className="text-center text-xs text-slate-400">
+            Hold phone ~3 inches from your mouth. Keep away from speakers.
+          </p>
+
+          <HoldToTalkButton
+            disabled={finishing}
+            isTransmitting={isTransmitting}
+            onTransmitChange={handleTransmitChange}
+          />
+
+          <button
+            type="button"
+            disabled={finishing}
+            onClick={() => void handleFinishSpeaking()}
+            className="min-h-14 w-full rounded-xl border border-slate-700 bg-slate-800 px-5 py-3 text-base font-semibold text-white hover:bg-slate-700 disabled:opacity-50"
+          >
+            {finishing ? "Finishing…" : "Finish"}
+          </button>
+        </section>
+      ) : (
+        /* Step 2 — Waiting Room (Control Plane Only) */
+        <>
+          {otherActiveSpeaker && (
+            <section className="flex items-center justify-between gap-3 rounded-xl border border-red-500/40 bg-red-950/30 px-4 py-3 text-sm">
+              <span className="rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-bold uppercase text-white">
+                ON AIR
+              </span>
+              <span className="min-w-0 flex-1 truncate font-semibold text-white" dir="auto">
+                {otherActiveSpeaker.displayName}
+                {otherActiveSpeaker.seatLabel ? ` • ${otherActiveSpeaker.seatLabel}` : ""}
+              </span>
+            </section>
+          )}
+
+          {/* Primary Voice Queue Action */}
+          <section className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
+            {myVoiceRequest ? (
+              <>
+                <div className="text-center">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+                    Hand Raised
+                  </div>
+                  <div className="mt-1 text-2xl font-bold text-white" data-testid="queue-rank">
+                    {myVoiceRank > 0 ? `In Queue — Position #${myVoiceRank}` : "In Queue"}
+                  </div>
+                  <p className="mt-1 text-xs text-slate-400">
+                    Keep this tab open while waiting in the queue.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={cancellingId === myVoiceRequest.id}
+                  onClick={() => void handleCancelRequest(myVoiceRequest.id)}
+                  className="min-h-14 w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-3 text-sm font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                >
+                  {cancellingId === myVoiceRequest.id ? "Cancelling…" : "Cancel Request"}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={submittingVoice || Boolean(snapshot?.locked)}
+                  onClick={() => void handleRaiseHand()}
+                  className="min-h-16 w-full rounded-2xl bg-emerald-500 px-5 py-4 text-lg font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
+                >
+                  {submittingVoice ? "Raising Hand…" : "Raise Hand to Speak"}
+                </button>
+                <p className="text-center text-xs text-slate-400">
+                  {snapshot?.locked
+                    ? "Room is currently locked by the host."
+                    : "Keep this tab open while waiting in the queue."}
+                </p>
+              </>
+            )}
+          </section>
+
+          {/* Secondary Panel — Ask a Text Question */}
+          <section className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
+            <h2 className="text-base font-semibold text-white">Ask a Text Question</h2>
+            <form onSubmit={(e) => void handleSubmitText(e)} className="flex flex-col gap-3">
+              <textarea
+                aria-label="Ask a Text Question"
+                dir="auto"
+                rows={3}
+                maxLength={LIMITS.textQuestionMax}
+                placeholder="Type your question for the speaker…"
+                value={textQuestion}
+                onChange={(e) => setTextQuestion(e.target.value)}
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-sm text-white"
+              />
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-slate-400">
+                  {textQuestion.length}/{LIMITS.textQuestionMax}
+                </span>
+                <button
+                  type="submit"
+                  disabled={
+                    submittingText ||
+                    textQuestion.trim().length === 0 ||
+                    Boolean(snapshot?.locked)
+                  }
+                  className="min-h-12 rounded-xl bg-slate-100 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-white disabled:opacity-40"
+                >
+                  {submittingText ? "Sending…" : "Send Question"}
+                </button>
+              </div>
+            </form>
+
+            {myTextRequests.length > 0 && (
+              <ul className="mt-1 flex flex-col gap-2 border-t border-slate-800 pt-3">
+                {myTextRequests.map((q) => (
+                  <li
+                    key={q.id}
+                    className="flex items-start justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs"
+                  >
+                    <p className="whitespace-pre-wrap text-slate-200" dir="auto">
+                      {q.textBody}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={cancellingId === q.id}
+                      onClick={() => void handleCancelRequest(q.id)}
+                      className="shrink-0 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                    >
+                      Withdraw
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </>
+      )}
+
+      {/* Mic-Denied Recovery Modal (NotAllowedError) */}
+      {micDeniedOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Microphone Permission Needed"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-5"
+        >
+          <div className="flex w-full max-w-sm flex-col gap-4 rounded-2xl border border-amber-500/50 bg-slate-900 p-5">
+            <h2 className="text-lg font-bold text-white">Microphone Access Blocked</h2>
+            <p className="text-sm text-slate-200">
+              Your browser blocked microphone permission. The host approved your turn, but your
+              browser also needs permission to use your mic:
+            </p>
+            <ul className="list-disc space-y-1.5 pl-5 text-xs text-slate-300">
+              <li>
+                <strong>iPhone (Safari):</strong> Tap the <strong>AA</strong> or lock icon in the
+                address bar → <strong>Website Settings</strong> → <strong>Microphone</strong> →{" "}
+                <strong>Allow</strong>.
+              </li>
+              <li>
+                <strong>Android (Chrome):</strong> Tap the lock / tune icon beside the URL →{" "}
+                <strong>Permissions</strong> → enable <strong>Microphone</strong>.
+              </li>
+            </ul>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => void handleEnableMic()}
+                className="min-h-12 w-full rounded-xl bg-emerald-400 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-300"
+              >
+                Try Enable Mic Again
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMicDeniedOpen(false);
+                  void handleFinishSpeaking();
+                }}
+                className="min-h-12 w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm font-medium text-slate-200 hover:bg-slate-700"
+              >
+                Cancel Turn
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}
