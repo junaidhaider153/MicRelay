@@ -20,6 +20,7 @@ import type { AuthService } from "./authService.js";
 import {
   MediaServiceError,
   hostMediaIdentity,
+  listenerMediaIdentity,
   type IMediaService,
 } from "./media/MediaService.js";
 
@@ -566,6 +567,52 @@ export class RoomService {
       const grant = await this.mediaService.createHostReceiveToken(
         room.livekitRoomName,
         hostMediaIdentity(room.id)
+      );
+      return MediaGrantSchema.parse(grant);
+    } catch (err) {
+      if (err instanceof MediaServiceError) {
+        throw new AppError(503, "MEDIA_UNAVAILABLE", "Media service unavailable");
+      }
+      throw new AppError(503, "MEDIA_UNAVAILABLE", "Media service unavailable");
+    }
+  }
+
+  /**
+   * Issues an opt-in strict receive-only LiveKit token (`canPublish: false, canSubscribe: true`)
+   * so a remote/hybrid attendee can listen to Host Talkback without ever gaining publish rights.
+   */
+  async issueListenerMediaToken(roomId: string, participantId: string): Promise<MediaGrant> {
+    const [room, participant] = await Promise.all([
+      this.prisma.room.findUnique({ where: { id: roomId } }),
+      this.prisma.participant.findFirst({
+        where: { id: participantId, roomId },
+        select: { id: true, livekitIdentity: true, connectionState: true },
+      }),
+    ]);
+
+    if (!room) {
+      throw new AppError(404, "ROOM_NOT_FOUND", "Room not found");
+    }
+    if (room.status === "ENDED" || room.expiresAt.getTime() <= this.nowMs()) {
+      throw new AppError(409, "ROOM_ENDED", "Room has already ended");
+    }
+    if (!participant) {
+      throw new AppError(401, "UNAUTHORIZED", "Participant session not found");
+    }
+    if (
+      participant.connectionState === "REMOVED" ||
+      participant.connectionState === "BANNED"
+    ) {
+      throw new AppError(403, "PARTICIPANT_REMOVED", "Participant has been removed from this room");
+    }
+    if (!this.mediaService.createListenerReceiveToken) {
+      throw new AppError(503, "MEDIA_UNAVAILABLE", "Media listener service unavailable");
+    }
+
+    try {
+      const grant = await this.mediaService.createListenerReceiveToken(
+        room.livekitRoomName,
+        listenerMediaIdentity(participant.livekitIdentity)
       );
       return MediaGrantSchema.parse(grant);
     } catch (err) {

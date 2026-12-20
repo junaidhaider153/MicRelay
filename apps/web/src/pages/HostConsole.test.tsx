@@ -1184,4 +1184,121 @@ describe("HostConsole (T1.8)", () => {
     unmount();
     expect(wakeDispose).toHaveBeenCalledTimes(1);
   });
+
+  it("supports opt-in Host Talkback (Hold to Reply) with echo ducking and blur/visibility/Spacebar/Panic Mute/End Room safety", async () => {
+    const api = createMockApiClient();
+    const fakeEngine = createFakeEngine();
+    const enableTalkback = vi.fn().mockResolvedValue(undefined);
+    const setHostTransmitting = vi.fn().mockResolvedValue(undefined);
+    const disableTalkback = vi.fn().mockResolvedValue(undefined);
+    const disconnectHost = vi.fn().mockResolvedValue(undefined);
+
+    const connectHostAudio = vi.fn(
+      (): Promise<HostRoomConnection> =>
+        Promise.resolve({
+          enableTalkback,
+          setHostTransmitting,
+          disableTalkback,
+          disconnect: disconnectHost,
+        })
+    );
+    const connectSocket = vi.fn(
+      (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
+        cbs.onStatusChange?.("connected");
+        return {
+          requestSnapshot: vi.fn(),
+          emitCut: vi.fn(),
+          emitHostLevel: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      }
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/host/${ROOM_ID}`]}>
+        <Routes>
+          <Route
+            path="/host/:roomId"
+            element={
+              <HostConsole
+                apiClient={api}
+                createEngine={() => fakeEngine.engine}
+                connectHostAudio={connectHostAudio}
+                connectSocket={connectSocket}
+              />
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("toggle-talkback")).toBeTruthy();
+    });
+
+    // Talkback is OFF by default and disabled until Audio Engine starts
+    const toggleBtn = screen.getByTestId<HTMLButtonElement>("toggle-talkback");
+    expect(toggleBtn.disabled).toBe(true);
+    expect(screen.queryByTestId("host-talkback-ptt")).toBeNull();
+
+    // Start Audio Engine -> Enable Talkback becomes enabled (still OFF by default)
+    fireEvent.click(screen.getByRole("button", { name: /Start Audio Engine/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Audio Ready")).toBeTruthy();
+    });
+    expect(enableTalkback).not.toHaveBeenCalled();
+    expect(toggleBtn.disabled).toBe(false);
+
+    // Opt in -> arms talkback (muted) and shows Hold to Reply button
+    fireEvent.click(toggleBtn);
+    await waitFor(() => {
+      expect(enableTalkback).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("host-talkback-ptt")).toBeTruthy();
+    });
+
+    const pttBtn = screen.getByTestId("host-talkback-ptt");
+    fakeEngine.setMuted.mockClear();
+
+    // Hold -> transmits and mutes local host playback to prevent echo loops
+    fireEvent.pointerDown(pttBtn, { pointerId: 1, button: 0, pointerType: "mouse" });
+    expect(setHostTransmitting).toHaveBeenLastCalledWith(true);
+    expect(fakeEngine.setMuted).toHaveBeenLastCalledWith(true);
+
+    // Release -> stops transmitting and restores unmuted local playback
+    fireEvent.pointerUp(pttBtn, { pointerId: 1 });
+    expect(setHostTransmitting).toHaveBeenLastCalledWith(false);
+    expect(fakeEngine.setMuted).toHaveBeenLastCalledWith(false);
+
+    // Hold again -> window.blur immediately releases talkback
+    fireEvent.pointerDown(pttBtn, { pointerId: 2, button: 0, pointerType: "mouse" });
+    expect(setHostTransmitting).toHaveBeenLastCalledWith(true);
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(setHostTransmitting).toHaveBeenLastCalledWith(false);
+    expect(fakeEngine.setMuted).toHaveBeenLastCalledWith(false);
+
+    // Hold again -> Spacebar immediately mutes talkback
+    fireEvent.pointerDown(pttBtn, { pointerId: 3, button: 0, pointerType: "mouse" });
+    expect(setHostTransmitting).toHaveBeenLastCalledWith(true);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { code: "Space", bubbles: true }));
+    });
+    expect(setHostTransmitting).toHaveBeenLastCalledWith(false);
+
+    // Hold again -> Host Panic Mute immediately cuts talkback AND keeps local output muted
+    fireEvent.pointerDown(pttBtn, { pointerId: 4, button: 0, pointerType: "mouse" });
+    expect(setHostTransmitting).toHaveBeenLastCalledWith(true);
+    fireEvent.click(screen.getByRole("button", { name: /Host Panic Mute/i }));
+    expect(setHostTransmitting).toHaveBeenLastCalledWith(false);
+    expect(fakeEngine.setMuted).toHaveBeenLastCalledWith(true);
+
+    // End Room -> tears down Talkback and disconnects host audio
+    fireEvent.click(screen.getByRole("button", { name: /^End Room$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Confirm End Room/i }));
+    await waitFor(() => {
+      expect(disconnectHost).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("host-talkback-ptt")).toBeNull();
+    });
+  });
 });

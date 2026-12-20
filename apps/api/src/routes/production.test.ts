@@ -10,6 +10,7 @@ import { createLogger } from "../lib/logger.js";
 import {
   MediaServiceError,
   hostMediaIdentity,
+  listenerMediaIdentity,
   speakerIdentity,
   type IMediaService,
   type VerifiedWebhookEvent,
@@ -28,6 +29,7 @@ function createMockWebhookDeps(opts?: {
     id: string;
     participant: { id: string; livekitIdentity: string };
   } | null;
+  listenerParticipant?: { id: string } | null;
   verifyResult?: VerifiedWebhookEvent;
   verifyError?: Error;
 }) {
@@ -72,6 +74,9 @@ function createMockWebhookDeps(opts?: {
             }
           : opts.activeSession
       ),
+    },
+    participant: {
+      findFirst: vi.fn().mockResolvedValue(opts?.listenerParticipant ?? null),
     },
   } as unknown as PrismaClient;
 
@@ -347,6 +352,64 @@ describe("Production packaging, Helmet CSP, $PORT & LiveKit webhooks (T2.6)", ()
       ).status
     ).toBe(200);
     expect(speakerJoinDeps.removeParticipant).not.toHaveBeenCalled();
+
+    // Authorized opt-in remote listener (`listener_<livekitIdentity>`) is preserved
+    const listenerJoinDeps = createMockWebhookDeps({
+      listenerParticipant: { id: PARTICIPANT_ID },
+      verifyResult: {
+        event: "participant_joined",
+        roomName: LK_ROOM,
+        participantIdentity: listenerMediaIdentity(BASE_LK_IDENTITY),
+      },
+    });
+    const listenerJoinApp = createApp({
+      env,
+      logger: createLogger("silent"),
+      prisma: listenerJoinDeps.prisma,
+      mediaService: listenerJoinDeps.mediaService,
+      moderationService: listenerJoinDeps.moderationService,
+    });
+    expect(
+      (
+        await request(listenerJoinApp)
+          .post("/api/v1/webhooks/livekit")
+          .set("Content-Type", "application/webhook+json")
+          .set("Authorization", "Bearer sig")
+          .send("{}")
+      ).status
+    ).toBe(200);
+    expect(listenerJoinDeps.removeParticipant).not.toHaveBeenCalled();
+
+    // Removed or unknown listener identity is evicted immediately
+    const removedListenerDeps = createMockWebhookDeps({
+      listenerParticipant: null,
+      verifyResult: {
+        event: "participant_joined",
+        roomName: LK_ROOM,
+        participantIdentity: listenerMediaIdentity("p_kicked_user"),
+      },
+    });
+    const removedListenerApp = createApp({
+      env,
+      logger: createLogger("silent"),
+      prisma: removedListenerDeps.prisma,
+      mediaService: removedListenerDeps.mediaService,
+      moderationService: removedListenerDeps.moderationService,
+    });
+    expect(
+      (
+        await request(removedListenerApp)
+          .post("/api/v1/webhooks/livekit")
+          .set("Content-Type", "application/webhook+json")
+          .set("Authorization", "Bearer sig")
+          .send("{}")
+      ).status
+    ).toBe(200);
+    expect(removedListenerDeps.removeParticipant).toHaveBeenCalledWith(
+      LK_ROOM,
+      listenerMediaIdentity("p_kicked_user"),
+      { revokeToken: true }
+    );
 
     const intruderDeps = createMockWebhookDeps({
       verifyResult: {

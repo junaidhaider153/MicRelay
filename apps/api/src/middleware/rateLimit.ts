@@ -10,6 +10,7 @@ export interface AppRateLimiters {
   hostModerationLimiter: RequestHandler;
   raiseHandLimiter: RequestHandler;
   textQuestionLimiter: RequestHandler;
+  listenerTokenLimiter: RequestHandler;
 }
 
 function sendRateLimited(_req: unknown, res: { status: (code: number) => { json: (body: ErrorEnvelope) => void } }): void {
@@ -101,11 +102,24 @@ export function createRateLimiters(policy: RoomPolicy): AppRateLimiters {
     handler: sendRateLimited,
   });
 
+  const listenerTokenLimiter = rateLimit({
+    windowMs,
+    limit: 10,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    keyGenerator: participantKeyGenerator,
+    validate: {
+      keyGeneratorIpFallback: false,
+    },
+    handler: sendRateLimited,
+  });
+
   return {
     codeLookupLimiter,
     joinRoomLimiter,
     hostModerationLimiter,
     raiseHandLimiter,
     textQuestionLimiter,
+    listenerTokenLimiter,
   };
 }

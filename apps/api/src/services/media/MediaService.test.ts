@@ -5,6 +5,7 @@ import {
   MAX_SPEAKER_TOKEN_TTL_SECONDS,
   MediaServiceError,
   isLiveKitCloudUrl,
+  listenerMediaIdentity,
   speakerIdentity,
   type IRoomServiceClientLike,
 } from "./MediaService.js";
@@ -129,7 +130,7 @@ describe("LiveKitMediaService", () => {
     ).toThrow(MediaServiceError);
   });
 
-  it("mints least-privilege receive-only host tokens", async () => {
+  it("mints host tokens with subscribe + microphone-only talkback publish grants", async () => {
     const { client } = createMockRoomService();
     const fixedNowMs = 1_766_150_000_000;
     const service = new LiveKitMediaService({
@@ -154,17 +155,48 @@ describe("LiveKitMediaService", () => {
     expect(payload.video).toMatchObject({
       roomJoin: true,
       room: "room_demo_1",
-      canPublish: false,
+      canPublish: true,
       canSubscribe: true,
       canPublishData: false,
+      canPublishSources: ["microphone"],
     });
-    expect(payload.video?.canPublishSources).toBeUndefined();
     expect((payload.exp ?? 0) - (payload.nbf ?? payload.iat ?? 0)).toBe(
       DEFAULT_HOST_TOKEN_TTL_SECONDS
     );
   });
 
-  it("mints least-privilege microphone-only speaker tokens with TTL <= 180s", async () => {
+  it("mints strict receive-only listener tokens (canPublish: false, canSubscribe: true) for opt-in remote attendees", async () => {
+    const { client } = createMockRoomService();
+    const fixedNowMs = 1_766_150_000_000;
+    const service = new LiveKitMediaService({
+      livekitUrl: CLOUD_URL,
+      apiKey: TEST_API_KEY,
+      apiSecret: TEST_API_SECRET,
+      roomServiceClient: client,
+      nowMs: () => fixedNowMs,
+    });
+
+    const listenerId = listenerMediaIdentity("p_alice");
+    expect(listenerId).toBe("listener_p_alice");
+    expect(() => listenerMediaIdentity("   ")).toThrow(MediaServiceError);
+
+    const grant = await service.createListenerReceiveToken("room_demo_1", listenerId);
+    expect(grant.livekitUrl).toBe(CLOUD_URL);
+    expect(JSON.stringify(grant)).not.toContain(TEST_API_SECRET);
+
+    const payload = decodeJwtPayload(grant.token);
+    expect(payload.sub).toBe("listener_p_alice");
+    expect(payload.video).toMatchObject({
+      roomJoin: true,
+      room: "room_demo_1",
+      canPublish: false,
+      canSubscribe: true,
+      canPublishData: false,
+    });
+    expect(payload.video?.canPublishSources).toBeUndefined();
+  });
+
+  it("mints least-privilege microphone-only speaker tokens (with host-audio subscribe) and TTL <= 180s", async () => {
     const { client } = createMockRoomService();
     const fixedNowMs = 1_766_150_000_000;
     const service = new LiveKitMediaService({
@@ -187,7 +219,7 @@ describe("LiveKitMediaService", () => {
       roomJoin: true,
       room: "room_demo_1",
       canPublish: true,
-      canSubscribe: false,
+      canSubscribe: true,
       canPublishData: false,
       canPublishSources: ["microphone"],
     });

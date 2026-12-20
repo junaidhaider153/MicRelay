@@ -108,10 +108,27 @@ export function createWebhooksRouter({
           });
         }
       } else if (verified.event === "participant_joined") {
+        let isAuthorizedListener = false;
+        if (participantIdentity?.startsWith("listener_")) {
+          const baseIdentity = participantIdentity.slice("listener_".length);
+          if (baseIdentity.length > 0) {
+            const listenerRow = await prisma.participant.findFirst({
+              where: {
+                roomId: room.id,
+                livekitIdentity: baseIdentity,
+                connectionState: { notIn: ["REMOVED", "BANNED"] },
+              },
+              select: { id: true },
+            });
+            isAuthorizedListener = Boolean(listenerRow);
+          }
+        }
+
         if (
           participantIdentity &&
           participantIdentity !== expectedHostLkId &&
-          participantIdentity !== activeSpeakerLkId
+          participantIdentity !== activeSpeakerLkId &&
+          !isAuthorizedListener
         ) {
           logger.warn(
             { roomId: room.id, participantIdentity },

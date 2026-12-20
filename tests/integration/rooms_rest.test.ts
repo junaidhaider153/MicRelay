@@ -40,6 +40,13 @@ function createMockMediaService() {
       token: "mock-host-receive-jwt",
       expiresAt: "2026-12-20T00:00:00.000Z",
     });
+  const createListenerReceiveToken = vi
+    .fn<NonNullable<IMediaService["createListenerReceiveToken"]>>()
+    .mockResolvedValue({
+      livekitUrl: "wss://demo.livekit.cloud",
+      token: "mock-listener-receive-jwt",
+      expiresAt: "2026-12-20T00:00:00.000Z",
+    });
   const createSpeakerPublishToken = vi
     .fn<IMediaService["createSpeakerPublishToken"]>()
     .mockResolvedValue({
@@ -58,6 +65,7 @@ function createMockMediaService() {
   const service: IMediaService = {
     ensureRoom,
     createHostReceiveToken,
+    createListenerReceiveToken,
     createSpeakerPublishToken,
     revokeSpeakerPublish,
     removeParticipant,
@@ -68,6 +76,7 @@ function createMockMediaService() {
     service,
     ensureRoom,
     createHostReceiveToken,
+    createListenerReceiveToken,
     closeRoom,
   };
 }
@@ -470,5 +479,81 @@ describe("Room lifecycle, auth, and rate-limit REST API (T1.2)", () => {
           .send({ locked: true })
       ).status
     ).toBe(200);
+  });
+
+  it("issues opt-in receive-only listener tokens strictly to active participants and blocks host/projector/removed/ended", async () => {
+    const { app, media } = buildTestApp();
+
+    const created = CreateRoomResponseSchema.parse(
+      (await request(app).post("/api/v1/rooms").send({ title: "Hybrid Q&A" })).body
+    );
+    const joined = JoinRoomResponseSchema.parse(
+      (
+        await request(app)
+          .post(`/api/v1/rooms/${created.roomId}/join`)
+          .send({ publicCode: created.publicCode, displayName: "Remote Attendee" })
+      ).body
+    );
+
+    // Unauthenticated -> 401
+    expect(
+      (await request(app).post(`/api/v1/rooms/${created.roomId}/media/listener-token`)).status
+    ).toBe(401);
+
+    // Host and Projector tokens -> 403 FORBIDDEN (participant-only route)
+    expect(
+      (
+        await request(app)
+          .post(`/api/v1/rooms/${created.roomId}/media/listener-token`)
+          .set("Authorization", `Bearer ${created.hostToken}`)
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await request(app)
+          .post(`/api/v1/rooms/${created.roomId}/media/listener-token`)
+          .set("Authorization", `Bearer ${created.projectorToken}`)
+      ).status
+    ).toBe(403);
+
+    // Connected participant -> 200 MediaGrant with deterministic `listener_<livekitIdentity>`
+    const listenerRes = await request(app)
+      .post(`/api/v1/rooms/${created.roomId}/media/listener-token`)
+      .set("Authorization", `Bearer ${joined.participantToken}`);
+    expect(listenerRes.status).toBe(200);
+    const grant = MediaGrantSchema.parse(listenerRes.body);
+    expect(grant.token).toBe("mock-listener-receive-jwt");
+    expect(media.createListenerReceiveToken).toHaveBeenCalledTimes(1);
+    const calledListenerIdentity = media.createListenerReceiveToken.mock.calls[0]?.[1];
+    expect(calledListenerIdentity).toMatch(/^listener_p_/);
+
+    // Removed participant -> 403 PARTICIPANT_REMOVED
+    await db.prisma.participant.update({
+      where: { id: joined.participantId },
+      data: { connectionState: "REMOVED" },
+    });
+    const removedRes = await request(app)
+      .post(`/api/v1/rooms/${created.roomId}/media/listener-token`)
+      .set("Authorization", `Bearer ${joined.participantToken}`);
+    expect(removedRes.status).toBe(403);
+    expect(removedRes.body).toMatchObject({ error: { code: "PARTICIPANT_REMOVED" } });
+
+    // Join a second participant, then end the room -> 409 ROOM_ENDED
+    const joined2 = JoinRoomResponseSchema.parse(
+      (
+        await request(app)
+          .post(`/api/v1/rooms/${created.roomId}/join`)
+          .send({ publicCode: created.publicCode, displayName: "Remote Attendee 2" })
+      ).body
+    );
+    await request(app)
+      .post(`/api/v1/rooms/${created.roomId}/end`)
+      .set("Authorization", `Bearer ${created.hostToken}`);
+
+    const endedRes = await request(app)
+      .post(`/api/v1/rooms/${created.roomId}/media/listener-token`)
+      .set("Authorization", `Bearer ${joined2.participantToken}`);
+    expect(endedRes.status).toBe(409);
+    expect(endedRes.body).toMatchObject({ error: { code: "ROOM_ENDED" } });
   });
 });

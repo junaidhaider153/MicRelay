@@ -37,6 +37,10 @@ export interface VerifiedWebhookEvent {
 export interface IMediaService {
   ensureRoom(livekitRoomName: string): Promise<void>;
   createHostReceiveToken(livekitRoomName: string, hostIdentity: string): Promise<MediaGrantResult>;
+  createListenerReceiveToken?(
+    livekitRoomName: string,
+    listenerIdentity: string
+  ): Promise<MediaGrantResult>;
   createSpeakerPublishToken(
     livekitRoomName: string,
     participantIdentity: string,
@@ -115,10 +119,28 @@ export interface LiveKitMediaServiceConfig {
 }
 
 /**
- * Derives the deterministic LiveKit receive-only identity for a room's host.
+ * Derives the deterministic LiveKit identity for a room's host.
  */
 export function hostMediaIdentity(roomId: string): string {
   return `host_${roomId.replace(/-/g, "").slice(0, 12)}`;
+}
+
+/**
+ * Derives the deterministic receive-only LiveKit identity for an opt-in hybrid listener attendee.
+ * Separate from per-session speaker identities (`<livekitIdentity>.<sessionHex>`).
+ */
+export function listenerMediaIdentity(participantLivekitIdentity: string): string {
+  const cleanIdentity = participantLivekitIdentity.trim();
+  if (cleanIdentity.length === 0 || /\s/.test(cleanIdentity)) {
+    throw new MediaServiceError(
+      "participantLivekitIdentity must be a non-empty token without whitespace",
+      {
+        code: "INVALID_ARGUMENT",
+        operation: "listenerMediaIdentity",
+      }
+    );
+  }
+  return `listener_${cleanIdentity}`;
 }
 
 /**
@@ -315,6 +337,51 @@ export class LiveKitMediaService implements IMediaService {
         identity,
         ttl: this.hostTokenTtlSeconds,
       });
+      // Host receives active speaker audio and may optionally publish microphone audio
+      // when explicitly holding Talkback (Hold to Reply). Host UI never calls getUserMedia()
+      // until the host opts into Talkback.
+      accessToken.addGrant({
+        roomJoin: true,
+        room,
+        canPublish: true,
+        canSubscribe: true,
+        canPublishData: false,
+        canPublishSources: [TrackSource.MICROPHONE],
+      });
+
+      const token = await accessToken.toJwt();
+      const expiresAt = new Date(this.nowMs() + this.hostTokenTtlSeconds * 1000).toISOString();
+
+      return {
+        livekitUrl: this.livekitUrl,
+        token,
+        expiresAt,
+      };
+    } catch (err) {
+      throw this.toSanitizedError("createHostReceiveToken", err);
+    }
+  }
+
+  /**
+   * Issues a strict receive-only LiveKit token (`canPublish: false, canSubscribe: true`)
+   * for opt-in hybrid/remote attendees to hear Host Talkback without any publish authority.
+   */
+  async createListenerReceiveToken(
+    livekitRoomName: string,
+    listenerIdentity: string
+  ): Promise<MediaGrantResult> {
+    const room = assertNonEmpty(livekitRoomName, "livekitRoomName", "createListenerReceiveToken");
+    const identity = assertNonEmpty(
+      listenerIdentity,
+      "listenerIdentity",
+      "createListenerReceiveToken"
+    );
+
+    try {
+      const accessToken = new AccessToken(this.apiKey, this.apiSecret, {
+        identity,
+        ttl: this.hostTokenTtlSeconds,
+      });
       accessToken.addGrant({
         roomJoin: true,
         room,
@@ -332,7 +399,7 @@ export class LiveKitMediaService implements IMediaService {
         expiresAt,
       };
     } catch (err) {
-      throw this.toSanitizedError("createHostReceiveToken", err);
+      throw this.toSanitizedError("createListenerReceiveToken", err);
     }
   }
 
@@ -371,7 +438,7 @@ export class LiveKitMediaService implements IMediaService {
         roomJoin: true,
         room,
         canPublish: true,
-        canSubscribe: false,
+        canSubscribe: true,
         canPublishData: false,
         canPublishSources: [TrackSource.MICROPHONE],
       });

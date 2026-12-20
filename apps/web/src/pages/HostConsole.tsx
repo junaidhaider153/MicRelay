@@ -3,6 +3,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { AudioMeter } from "../components/AudioMeter.js";
+import { HoldToTalkButton } from "../components/HoldToTalkButton.js";
 import { defaultApiClient, type ApiClient } from "../lib/apiClient.js";
 import { EMPTY_HOST_TELEMETRY, type HostAudioTelemetry } from "../lib/audioConstraints.js";
 import {
@@ -113,6 +114,9 @@ export function HostConsole({
   const [audioConnecting, setAudioConnecting] = useState(false);
   const [meter, setMeter] = useState<AudioMeterReading>({ rms: 0, peakDbfs: -60 });
   const [muted, setMuted] = useState(false);
+  const [talkbackEnabled, setTalkbackEnabled] = useState(false);
+  const [talkbackEnabling, setTalkbackEnabling] = useState(false);
+  const [talkbackTransmitting, setTalkbackTransmitting] = useState(false);
   const [masterGain, setMasterGain] = useState(MASTER_GAIN_DEFAULT);
   const [dspDrawerOpen, setDspDrawerOpen] = useState(false);
   const [dspConfig, setDspConfig] = useState<HostDspConfig>(() => ({ ...HOST_DSP_DEFAULTS }));
@@ -150,6 +154,8 @@ export function HostConsole({
   const approvingInFlightRef = useRef(false);
   const audioStartedRef = useRef(false);
   const mutedRef = useRef(false);
+  const talkbackEnabledRef = useRef(false);
+  const talkbackTransmittingRef = useRef(false);
   const dspConfigRef = useRef<HostDspConfig>(dspConfig);
   const selectedOutputIdRef = useRef(selectedOutputId);
   const lastLevelEmitMsRef = useRef(0);
@@ -160,6 +166,8 @@ export function HostConsole({
   activeSpeakerRef.current = snapshot?.activeSpeaker ?? null;
   audioStartedRef.current = audioStarted;
   mutedRef.current = muted;
+  talkbackEnabledRef.current = talkbackEnabled;
+  talkbackTransmittingRef.current = talkbackTransmitting;
   dspConfigRef.current = dspConfig;
   selectedOutputIdRef.current = selectedOutputId;
 
@@ -205,7 +213,23 @@ export function HostConsole({
     }
   }, []);
 
+  const stopHostTalkbackTransmit = useCallback(() => {
+    const wasTransmitting = talkbackTransmittingRef.current;
+    talkbackTransmittingRef.current = false;
+    if (mountedRef.current) {
+      setTalkbackTransmitting(false);
+    }
+    if (wasTransmitting) {
+      void audioRoomRef.current?.setHostTransmitting?.(false).catch(() => undefined);
+      // Restore local host playback mute state to the user's explicit Panic Mute setting.
+      engineRef.current?.setMuted(mutedRef.current);
+    }
+  }, []);
+
   const cleanupForEndedRoom = useCallback(() => {
+    talkbackTransmittingRef.current = false;
+    talkbackEnabledRef.current = false;
+
     const sock = socketRef.current;
     socketRef.current = null;
     if (sock) {
@@ -227,6 +251,9 @@ export function HostConsole({
       setSocketStatus("disconnected");
       setAudioStarted(false);
       setAudioStatus("idle");
+      setTalkbackEnabled(false);
+      setTalkbackEnabling(false);
+      setTalkbackTransmitting(false);
       setTelemetryOpen(false);
       setTelemetry({ ...EMPTY_HOST_TELEMETRY });
       setShowQrModal(false);
@@ -583,6 +610,11 @@ export function HostConsole({
 
       if (e.repeat) return;
 
+      // Always immediately mute active Host Talkback on Spacebar emergency press.
+      if (talkbackTransmittingRef.current) {
+        stopHostTalkbackTransmit();
+      }
+
       const snap = snapshotRef.current;
       if (snap && (snap.activeSpeaker !== null || snap.status === "REVOKING")) {
         void handleCut();
@@ -593,7 +625,7 @@ export function HostConsole({
     return () => {
       window.removeEventListener("keydown", onKeyDownCapture, { capture: true });
     };
-  }, [handleCut]);
+  }, [handleCut, stopHostTalkbackTransmit]);
 
   const handleStartOrReconnectAudio = async () => {
     const hostToken = session?.hostToken;
@@ -603,6 +635,10 @@ export function HostConsole({
     setErrorMessage(null);
 
     // Tear down any previous LiveKit host room before reconnecting with a fresh token.
+    stopHostTalkbackTransmit();
+    talkbackEnabledRef.current = false;
+    setTalkbackEnabled(false);
+
     const prevRoom = audioRoomRef.current;
     audioRoomRef.current = null;
     if (prevRoom) {
@@ -658,7 +694,12 @@ export function HostConsole({
         onDisconnected: () => {
           activeEngine.detachRemoteTrack();
           subscribedIdentityRef.current = null;
+          talkbackTransmittingRef.current = false;
+          talkbackEnabledRef.current = false;
+          engineRef.current?.setMuted(mutedRef.current);
           if (mountedRef.current) {
+            setTalkbackTransmitting(false);
+            setTalkbackEnabled(false);
             setAudioStatus(snapshotRef.current?.status === "ENDED" ? "idle" : "disconnected");
           }
         },
@@ -688,11 +729,98 @@ export function HostConsole({
     const nextMuted = !muted;
     setMuted(nextMuted);
     mutedRef.current = nextMuted;
-    engineRef.current?.setMuted(nextMuted);
+    if (nextMuted && talkbackTransmittingRef.current) {
+      // Panic Mute immediately cuts active Host Talkback as well as speaker output.
+      talkbackTransmittingRef.current = false;
+      setTalkbackTransmitting(false);
+      void audioRoomRef.current?.setHostTransmitting?.(false).catch(() => undefined);
+    }
+    engineRef.current?.setMuted(nextMuted || talkbackTransmittingRef.current);
     if (nextMuted) {
       emitZeroHostLevelIfNeeded();
     }
   };
+
+  const handleToggleTalkback = async () => {
+    const room = audioRoomRef.current;
+    if (!room || !audioStarted || audioStatus !== "connected" || snapshotRef.current?.status === "ENDED") {
+      return;
+    }
+    if (talkbackEnabling) return;
+
+    if (talkbackEnabledRef.current) {
+      stopHostTalkbackTransmit();
+      talkbackEnabledRef.current = false;
+      setTalkbackEnabled(false);
+      await room.disableTalkback?.().catch(() => undefined);
+      if (mountedRef.current) {
+        showToast("Host Talkback disabled");
+      }
+      return;
+    }
+
+    if (!room.enableTalkback) {
+      setErrorMessage("Host Talkback is not supported by this audio connection.");
+      return;
+    }
+
+    setTalkbackEnabling(true);
+    setErrorMessage(null);
+    try {
+      await room.enableTalkback();
+      if (!mountedRef.current || audioRoomRef.current !== room) {
+        await room.disableTalkback?.().catch(() => undefined);
+        return;
+      }
+      talkbackEnabledRef.current = true;
+      setTalkbackEnabled(true);
+      showToast("Talkback armed (muted) — hold to reply");
+    } catch (err) {
+      if (mountedRef.current) {
+        setErrorMessage(
+          err instanceof Error
+            ? `Unable to enable Talkback microphone: ${err.message}`
+            : "Unable to enable Talkback microphone"
+        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setTalkbackEnabling(false);
+      }
+    }
+  };
+
+  const handleTalkbackTransmitChange = useCallback(
+    (active: boolean) => {
+      if (!active) {
+        stopHostTalkbackTransmit();
+        return;
+      }
+
+      const room = audioRoomRef.current;
+      if (
+        !room ||
+        !talkbackEnabledRef.current ||
+        !audioStartedRef.current ||
+        snapshotRef.current?.status === "ENDED"
+      ) {
+        return;
+      }
+
+      talkbackTransmittingRef.current = true;
+      setTalkbackTransmitting(true);
+      // Duck/mute local host speaker playback while holding Talkback to prevent acoustic echo loops.
+      engineRef.current?.setMuted(true);
+      emitZeroHostLevelIfNeeded();
+      void room.setHostTransmitting?.(true).catch((err: unknown) => {
+        stopHostTalkbackTransmit();
+        if (mountedRef.current) {
+          setErrorMessage(err instanceof Error ? err.message : "Unable to transmit talkback audio");
+        }
+      });
+    },
+    [emitZeroHostLevelIfNeeded, stopHostTalkbackTransmit]
+  );
 
   const handleGainChange = (nextGain: number) => {
     setMasterGain(nextGain);
@@ -1176,6 +1304,24 @@ export function HostConsole({
               >
                 {muted ? "Unmute Host Output" : "Host Panic Mute"}
               </button>
+
+              <button
+                type="button"
+                data-testid="toggle-talkback"
+                disabled={!audioStarted || audioStatus !== "connected" || talkbackEnabling}
+                onClick={() => void handleToggleTalkback()}
+                className={`rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors disabled:opacity-40 ${
+                  talkbackEnabled
+                    ? "border-sky-400/60 bg-sky-500/20 text-sky-100 hover:bg-sky-500/30"
+                    : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                }`}
+              >
+                {talkbackEnabling
+                  ? "Arming Talkback…"
+                  : talkbackEnabled
+                    ? "Talkback: ON (Disable)"
+                    : "Enable Talkback"}
+              </button>
             </div>
 
             <div className="flex items-center gap-3 text-xs text-slate-300">
@@ -1222,7 +1368,37 @@ export function HostConsole({
             </div>
           </div>
 
-          <AudioMeter reading={meter} muted={muted} />
+          <AudioMeter reading={meter} muted={muted || talkbackTransmitting} />
+
+          {/* Opt-In Host Talkback (Hold to Reply) — OFF by default for auditorium PA feedback safety */}
+          {talkbackEnabled && (
+            <div
+              data-testid="host-talkback-panel"
+              className="flex flex-col gap-2 rounded-xl border border-sky-500/40 bg-sky-950/30 p-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-sky-100">
+                  Host Talkback (Hybrid / Remote Reply)
+                </span>
+                <span className="text-[11px] text-sky-200/80">
+                  {talkbackTransmitting
+                    ? "Local playback muted while replying to prevent echo"
+                    : "Mic armed & muted — hold button to reply"}
+                </span>
+              </div>
+              <HoldToTalkButton
+                compact
+                testId="host-talkback-ptt"
+                disabled={!audioStarted || audioStatus !== "connected" || isEnded}
+                isTransmitting={talkbackTransmitting}
+                onTransmitChange={handleTalkbackTransmitChange}
+                idleLabel="HOLD TO REPLY (TALKBACK)"
+                transmittingLabel="REPLYING LIVE — RELEASE TO MUTE"
+                idleHint="Local playback auto-mutes while held to prevent echo loops"
+                transmittingHint="Speaking to remote attendees — release or press Spacebar to mute"
+              />
+            </div>
+          )}
 
           {/* Collapsible WebRTC Diagnostics Drawer (T2.5) */}
           {telemetryOpen && (

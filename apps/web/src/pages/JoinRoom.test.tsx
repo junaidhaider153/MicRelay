@@ -4,6 +4,8 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClientError, type ApiClient } from "../lib/apiClient.js";
 import type {
+  AttendeeListenerConnection,
+  ConnectAttendeeListenerOptions,
   ConnectSpeakerPublisherOptions,
   SpeakerRoomConnection,
 } from "../lib/livekitClient.js";
@@ -957,6 +959,152 @@ describe("JoinRoom mobile attendee view (T1.9)", () => {
 
     await waitFor(() => {
       expect(screen.queryByTestId("attendee-ice-pill")).toBeNull();
+    });
+  });
+
+  it("supports opt-in Remote Host Audio with Host-is-speaking indicator, 1-tap autoplay unlock, zero-double-play speaker handoff, and clean teardown", async () => {
+    saveParticipantSession(ROOM_ID, {
+      participantId: PARTICIPANT_ID,
+      participantToken: PARTICIPANT_TOKEN,
+      displayName: "Zainab",
+    });
+
+    const events: string[] = [];
+    const api = createMockApiClient();
+    api.issueListenerMediaToken = vi.fn().mockResolvedValue({
+      livekitUrl: "wss://mock.livekit.cloud",
+      token: "lk-listener-jwt",
+      expiresAt: "2026-12-20T10:15:00.000Z",
+    });
+
+    let listenerOpts: ConnectAttendeeListenerOptions | null = null;
+    const unlockListenerAudio = vi.fn().mockResolvedValue(undefined);
+    const disconnectListener = vi.fn().mockImplementation(async () => {
+      events.push("listener:disconnect:start");
+      await Promise.resolve();
+      events.push("listener:disconnect:done");
+    });
+    const connectListenerAudio = vi.fn(
+      (opts: ConnectAttendeeListenerOptions): Promise<AttendeeListenerConnection> => {
+        listenerOpts = opts;
+        events.push("listener:connect");
+        return Promise.resolve({
+          unlockHostAudio: unlockListenerAudio,
+          disconnect: disconnectListener,
+        });
+      }
+    );
+
+    const mockSpeaker = createMockSpeakerRoom();
+    let speakerOpts: ConnectSpeakerPublisherOptions | null = null;
+    const connectSpeakerAudio = vi.fn(
+      (opts: ConnectSpeakerPublisherOptions): Promise<SpeakerRoomConnection> => {
+        speakerOpts = opts;
+        events.push("speaker:connect");
+        return Promise.resolve(mockSpeaker.room);
+      }
+    );
+
+    let capturedSocketCbs: ControlSocketCallbacks | null = null;
+    const connectSocket = vi.fn(
+      (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
+        capturedSocketCbs = cbs;
+        cbs.onStatusChange?.("connected");
+        return {
+          requestSnapshot: vi.fn(),
+          emitCut: vi.fn(),
+          emitHostLevel: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      }
+    );
+
+    render(
+      <MemoryRouter initialEntries={["/join/K7M4P9"]}>
+        <Routes>
+          <Route
+            path="/join/:code"
+            element={
+              <JoinRoom
+                apiClient={api}
+                connectSpeakerAudio={connectSpeakerAudio}
+                connectListenerAudio={connectListenerAudio}
+                connectSocket={connectSocket}
+              />
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("toggle-remote-listen")).toBeTruthy();
+    });
+
+    // Remote listen is OFF by default (zero LiveKit connections on join/waiting)
+    expect(connectListenerAudio).not.toHaveBeenCalled();
+
+    // Opt into Remote Host Audio
+    fireEvent.click(screen.getByTestId("toggle-remote-listen"));
+    await waitFor(() => {
+      expect(api.issueListenerMediaToken).toHaveBeenCalledWith(ROOM_ID, PARTICIPANT_TOKEN);
+      expect(connectListenerAudio).toHaveBeenCalledTimes(1);
+    });
+
+    // Simulate Host Talkback speaking + browser autoplay block
+    act(() => {
+      listenerOpts?.onHostSpeakingChange?.(true);
+      listenerOpts?.onAudioPlaybackBlocked?.(true);
+    });
+    expect(screen.getByTestId("host-speaking-indicator").textContent).toContain("Host is speaking");
+    fireEvent.click(screen.getByTestId("unlock-host-audio"));
+    expect(unlockListenerAudio).toHaveBeenCalledTimes(1);
+
+    // Attendee gets approved and clicks ENABLE MIC -> MUST await listener.disconnect() BEFORE connectSpeakerAudio!
+    act(() => {
+      capturedSocketCbs!.onSpeakerGrantPrivate?.({
+        sessionId: SESSION_ID,
+        participantId: PARTICIPANT_ID,
+        armDeadlineAt: "2026-12-20T10:03:00.000Z",
+        maxSlotSeconds: 60,
+        livekitToken: "lk-speaker-jwt",
+        livekitUrl: "wss://mock.livekit.cloud",
+        tokenExpiresAt: "2026-12-20T10:05:00.000Z",
+        roomStateVersion: 4,
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^ENABLE MIC$/i }));
+    await waitFor(() => {
+      expect(connectSpeakerAudio).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("button", { name: /HOLD TO TALK/i })).toBeTruthy();
+    });
+
+    expect(events).toEqual([
+      "listener:connect",
+      "listener:disconnect:start",
+      "listener:disconnect:done",
+      "speaker:connect",
+    ]);
+
+    // Host speaks while attendee is armed -> indicator displays; speaker:ended tears everything down cleanly
+    act(() => {
+      speakerOpts?.onHostSpeakingChange?.(true);
+    });
+    expect(screen.getByTestId("host-speaking-indicator").textContent).toContain("Host is speaking");
+
+    act(() => {
+      capturedSocketCbs!.onSpeakerEnded?.({
+        sessionId: SESSION_ID,
+        participantId: PARTICIPANT_ID,
+        endReason: "HOST_CUT",
+        roomStateVersion: 5,
+      });
+    });
+
+    await waitFor(() => {
+      expect(mockSpeaker.disconnect).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("host-speaking-indicator")).toBeNull();
     });
   });
 });

@@ -7,6 +7,7 @@ import { AppError } from "../lib/errors.js";
 import type { RoomBroadcaster } from "../realtime/socketGateway.js";
 import {
   MediaServiceError,
+  listenerMediaIdentity,
   speakerIdentity,
   type IMediaService,
   type MediaGrantResult,
@@ -990,12 +991,22 @@ export class ModerationService {
       return { clearedSpotlight };
     });
 
-    // Best-effort base-identity removal (active session identity was already revoked fail-closed above).
-    await this.mediaService
-      .removeParticipant(target.room.livekitRoomName, target.livekitIdentity, {
-        revokeToken: true,
-      })
-      .catch(() => undefined);
+    // Best-effort base-identity + opt-in listener-identity removal
+    // (active speaker session identity was already revoked fail-closed above).
+    await Promise.all([
+      this.mediaService
+        .removeParticipant(target.room.livekitRoomName, target.livekitIdentity, {
+          revokeToken: true,
+        })
+        .catch(() => undefined),
+      this.mediaService
+        .removeParticipant(
+          target.room.livekitRoomName,
+          listenerMediaIdentity(target.livekitIdentity),
+          { revokeToken: true }
+        )
+        .catch(() => undefined),
+    ]);
 
     // Immediately evict control sockets (suppressing duplicate participant:left & grace timer).
     this.broadcaster?.disconnectParticipant(input.participantId);

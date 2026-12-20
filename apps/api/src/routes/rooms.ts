@@ -8,7 +8,7 @@ import {
 import { Router } from "express";
 import { z } from "zod";
 import { AppError } from "../lib/errors.js";
-import type { createAuthMiddleware } from "../middleware/auth.js";
+import type { AuthenticatedRequest, createAuthMiddleware } from "../middleware/auth.js";
 import type { AppRateLimiters } from "../middleware/rateLimit.js";
 import type { RoomService } from "../services/roomService.js";
 
@@ -130,6 +130,24 @@ export function createRoomsRouter({
       const roomId = parseOrThrow(RoomIdParamSchema, req.params.roomId, "roomId parameter");
       const hostMedia = await roomService.issueHostMediaToken(roomId);
       res.status(200).json(hostMedia);
+    }
+  );
+
+  // POST /api/v1/rooms/:roomId/media/listener-token (Opt-in receive-only participant token for Host Talkback)
+  router.post(
+    "/rooms/:roomId/media/listener-token",
+    auth.requireParticipantAuth,
+    rateLimiters.listenerTokenLimiter,
+    async (req: AuthenticatedRequest, res) => {
+      const roomId = parseOrThrow(RoomIdParamSchema, req.params.roomId, "roomId parameter");
+      if (req.auth?.role !== "PARTICIPANT") {
+        throw new AppError(403, "FORBIDDEN", "Participant authentication required");
+      }
+      const listenerMedia = await roomService.issueListenerMediaToken(
+        roomId,
+        req.auth.participantId
+      );
+      res.status(200).json(listenerMedia);
     }
   );
 

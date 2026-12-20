@@ -4,6 +4,12 @@ export interface HoldToTalkButtonProps {
   disabled?: boolean;
   isTransmitting: boolean;
   onTransmitChange: (transmitting: boolean) => void;
+  idleLabel?: string;
+  transmittingLabel?: string;
+  idleHint?: string;
+  transmittingHint?: string;
+  compact?: boolean;
+  testId?: string;
 }
 
 /**
@@ -20,6 +26,12 @@ export function HoldToTalkButton({
   disabled = false,
   isTransmitting,
   onTransmitChange,
+  idleLabel = "HOLD TO TALK",
+  transmittingLabel = "TRANSMITTING — RELEASE TO MUTE",
+  idleHint = "Mic ready (muted) — press and hold while speaking",
+  transmittingHint = "Live mic open — speak clearly ~3 inches from phone",
+  compact = false,
+  testId,
 }: HoldToTalkButtonProps) {
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
@@ -48,6 +60,15 @@ export function HoldToTalkButton({
       stopTransmit();
     }
   }, [disabled, stopTransmit]);
+
+  // If the parent externally cancels an active hold (e.g. Spacebar or Panic Mute),
+  // clear pointer tracking so the next press is never ignored.
+  useEffect(() => {
+    if (!isTransmitting) {
+      activePointerIdRef.current = null;
+      isPressedRef.current = false;
+    }
+  }, [isTransmitting]);
 
   // Prevent iOS Safari / Mobile Chrome from hijacking a long press for selection/callout/scroll.
   useEffect(() => {
@@ -110,6 +131,7 @@ export function HoldToTalkButton({
     <button
       ref={buttonRef}
       type="button"
+      data-testid={testId}
       disabled={disabled}
       aria-pressed={isTransmitting}
       onPointerDown={handlePointerDown}
@@ -124,23 +146,23 @@ export function HoldToTalkButton({
         WebkitUserSelect: "none",
         WebkitTouchCallout: "none",
       }}
-      className={`flex min-h-36 w-full touch-none select-none flex-col items-center justify-center gap-2 rounded-2xl border-2 px-6 py-8 text-center font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+      className={`flex ${compact ? "min-h-14 px-4 py-3" : "min-h-36 px-6 py-8"} w-full touch-none select-none flex-col items-center justify-center gap-1.5 rounded-2xl border-2 text-center font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
         isTransmitting
           ? "border-emerald-300 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30"
           : "border-slate-600 bg-slate-800 text-white hover:border-slate-500"
       }`}
     >
-      <span className="pointer-events-none select-none text-xl tracking-wide">
-        {isTransmitting ? "TRANSMITTING — RELEASE TO MUTE" : "HOLD TO TALK"}
+      <span
+        className={`pointer-events-none select-none ${compact ? "text-sm" : "text-xl"} tracking-wide`}
+      >
+        {isTransmitting ? transmittingLabel : idleLabel}
       </span>
       <span
         className={`pointer-events-none select-none text-xs ${
           isTransmitting ? "text-slate-900" : "text-slate-300"
         }`}
       >
-        {isTransmitting
-          ? "Live mic open — speak clearly ~3 inches from phone"
-          : "Mic ready (muted) — press and hold while speaking"}
+        {isTransmitting ? transmittingHint : idleHint}
       </span>
     </button>
   );

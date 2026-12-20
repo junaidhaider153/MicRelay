@@ -38,6 +38,7 @@ export interface ApiClient {
   ) => Promise<JoinRoomResponse>;
   getRoomSnapshot: (roomId: string, token: string) => Promise<RoomSnapshot>;
   issueHostMediaToken: (roomId: string, hostToken: string) => Promise<MediaGrant>;
+  issueListenerMediaToken?: (roomId: string, participantToken: string) => Promise<MediaGrant>;
   setRoomLocked: (roomId: string, hostToken: string, locked: boolean) => Promise<RoomSnapshot>;
   setSpotlight: (
     roomId: string,
@@ -175,6 +176,14 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
       const data = await requestJson(`/api/v1/rooms/${roomId}/media/host-token`, {
         method: "POST",
         token: hostToken,
+      });
+      return MediaGrantSchema.parse(data);
+    },
+
+    async issueListenerMediaToken(roomId, participantToken) {
+      const data = await requestJson(`/api/v1/rooms/${roomId}/media/listener-token`, {
+        method: "POST",
+        token: participantToken,
       });
       return MediaGrantSchema.parse(data);
     },
