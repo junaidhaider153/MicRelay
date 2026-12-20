@@ -11,10 +11,13 @@ import {
 } from "livekit-client";
 import {
   CAPTURE_DEFAULTS,
+  EMPTY_HOST_TELEMETRY,
   buildSafeAudioConstraints,
   createTransmitController,
   extractTrackSettings,
+  parseHostAudioTelemetry,
   parseIceDiagnostics,
+  type HostAudioTelemetry,
   type IceDiagnostics,
   type TrackSettingsDiagnostics,
 } from "./audioConstraints.js";
@@ -41,6 +44,7 @@ export interface ConnectHostReceiveOnlyOptions {
 }
 
 export interface HostRoomConnection {
+  getTelemetry?: () => Promise<HostAudioTelemetry>;
   disconnect: () => Promise<void>;
 }
 
@@ -75,6 +79,8 @@ export async function connectHostReceiveOnly(
     dynacast: false,
   });
 
+  let activeRemoteTrack: RemoteTrack | null = null;
+
   const handleTrackSubscribed = (
     track: RemoteTrack,
     _publication: RemoteTrackPublication,
@@ -87,6 +93,7 @@ export async function connectHostReceiveOnly(
     if (!mediaStreamTrack) {
       return;
     }
+    activeRemoteTrack = track;
     options.onAudioTrackSubscribed({
       mediaStreamTrack,
       participantIdentity: participant.identity,
@@ -102,6 +109,9 @@ export async function connectHostReceiveOnly(
     if (track.kind !== Track.Kind.Audio) {
       return;
     }
+    if (activeRemoteTrack === track || (track.sid && activeRemoteTrack?.sid === track.sid)) {
+      activeRemoteTrack = null;
+    }
     options.onAudioTrackUnsubscribed({
       participantIdentity: participant.identity,
       trackSid: track.sid ?? "",
@@ -113,6 +123,7 @@ export async function connectHostReceiveOnly(
   };
 
   const handleDisconnected = () => {
+    activeRemoteTrack = null;
     options.onConnectionStateChanged?.("disconnected");
     options.onDisconnected?.();
   };
@@ -138,7 +149,16 @@ export async function connectHostReceiveOnly(
   }
 
   return {
+    getTelemetry: async () => {
+      const track = activeRemoteTrack;
+      if (!track) {
+        return { ...EMPTY_HOST_TELEMETRY };
+      }
+      const report = await track.getRTCStatsReport().catch(() => undefined);
+      return parseHostAudioTelemetry(report);
+    },
     disconnect: async () => {
+      activeRemoteTrack = null;
       room.off(RoomEvent.TrackSubscribed, handleTrackSubscribed);
       room.off(RoomEvent.TrackUnsubscribed, handleTrackUnsubscribed);
       room.off(RoomEvent.ConnectionStateChanged, handleConnectionStateChanged);

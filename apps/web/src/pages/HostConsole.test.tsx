@@ -3,7 +3,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "../lib/apiClient.js";
-import type { HostAudioEngine } from "../lib/hostAudioEngine.js";
+import {
+  HOST_DSP_DEFAULTS,
+  type AudioOutputDevice,
+  type HostAudioEngine,
+  type HostDspConfig,
+  type OutputDeviceResult,
+} from "../lib/hostAudioEngine.js";
 import type {
   ConnectHostReceiveOnlyOptions,
   HostRoomConnection,
@@ -154,11 +160,19 @@ interface FakeEngineSpies {
   detachRemoteTrack: ReturnType<typeof vi.fn>;
   setMasterGain: ReturnType<typeof vi.fn>;
   setMuted: ReturnType<typeof vi.fn>;
+  setDspConfig: ReturnType<typeof vi.fn<(partial: Partial<HostDspConfig>) => HostDspConfig>>;
+  isOutputSelectionSupported: ReturnType<typeof vi.fn<() => boolean>>;
+  listAudioOutputDevices: ReturnType<typeof vi.fn<() => Promise<AudioOutputDevice[]>>>;
+  setOutputDevice: ReturnType<typeof vi.fn<(deviceId: string) => Promise<OutputDeviceResult>>>;
   playTestTone: ReturnType<typeof vi.fn>;
   dispose: ReturnType<typeof vi.fn>;
 }
 
-function createFakeEngine(): FakeEngineSpies {
+function createFakeEngine(opts?: {
+  outputSupported?: boolean;
+  outputDevices?: AudioOutputDevice[];
+}): FakeEngineSpies {
+  let currentDsp: HostDspConfig = { ...HOST_DSP_DEFAULTS };
   const init = vi
     .fn<(onReading?: (reading: { rms: number; peakDbfs: number }) => void) => Promise<void>>()
     .mockResolvedValue(undefined);
@@ -166,6 +180,19 @@ function createFakeEngine(): FakeEngineSpies {
   const detachRemoteTrack = vi.fn();
   const setMasterGain = vi.fn();
   const setMuted = vi.fn();
+  const setDspConfig = vi.fn<(partial: Partial<HostDspConfig>) => HostDspConfig>((partial) => {
+    currentDsp = { ...currentDsp, ...partial };
+    return { ...currentDsp };
+  });
+  const isOutputSelectionSupported = vi.fn<() => boolean>(() => opts?.outputSupported ?? false);
+  const listAudioOutputDevices = vi
+    .fn<() => Promise<AudioOutputDevice[]>>()
+    .mockResolvedValue(
+      opts?.outputDevices ?? [{ deviceId: "", label: "Default System Output" }]
+    );
+  const setOutputDevice = vi
+    .fn<(deviceId: string) => Promise<OutputDeviceResult>>()
+    .mockImplementation((deviceId) => Promise.resolve({ ok: true, deviceId }));
   const playTestTone = vi.fn();
   const dispose = vi.fn().mockResolvedValue(undefined);
   const engine = {
@@ -174,6 +201,10 @@ function createFakeEngine(): FakeEngineSpies {
     detachRemoteTrack,
     setMasterGain,
     setMuted,
+    setDspConfig,
+    isOutputSelectionSupported,
+    listAudioOutputDevices,
+    setOutputDevice,
     playTestTone,
     dispose,
   } as unknown as HostAudioEngine;
@@ -184,6 +215,10 @@ function createFakeEngine(): FakeEngineSpies {
     detachRemoteTrack,
     setMasterGain,
     setMuted,
+    setDspConfig,
+    isOutputSelectionSupported,
+    listAudioOutputDevices,
+    setOutputDevice,
     playTestTone,
     dispose,
   };
@@ -910,5 +945,243 @@ describe("HostConsole (T1.8)", () => {
     } finally {
       nowSpy.mockRestore();
     }
+  });
+
+  it("renders collapsed Experimental DSP & Output Drawer (Bypass ON by default), toggles HPF/Compressor, and handles output devicechange disconnect fallback (T2.2)", async () => {
+    let deviceChangeHandler: (() => void) | null = null;
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        addEventListener: vi.fn((event: string, fn: () => void) => {
+          if (event === "devicechange") deviceChangeHandler = fn;
+        }),
+        removeEventListener: vi.fn(),
+      },
+    });
+
+    const api = createMockApiClient();
+    const fakeEngine = createFakeEngine({
+      outputSupported: true,
+      outputDevices: [
+        { deviceId: "", label: "Default System Output" },
+        { deviceId: "usb-mixer", label: "USB PA Mixer" },
+      ],
+    });
+    const connectSocket = vi.fn(
+      (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
+        cbs.onStatusChange?.("connected");
+        return {
+          requestSnapshot: vi.fn(),
+          emitCut: vi.fn(),
+          emitHostLevel: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      }
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/host/${ROOM_ID}`]}>
+        <Routes>
+          <Route
+            path="/host/:roomId"
+            element={
+              <HostConsole
+                apiClient={api}
+                createEngine={() => fakeEngine.engine}
+                connectSocket={connectSocket}
+              />
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("BSCS Final Year Seminar")).toBeTruthy();
+    });
+
+    // Starts collapsed with DSP: Bypass indicator
+    const drawerToggle = screen.getByRole("button", { name: /DSP: Bypass/i });
+    expect(drawerToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText(/NOT a brick-wall hardware limiter/i)).toBeNull();
+
+    // Expand drawer -> shows Bypass ON default, disclaimer, HPF & Compressor toggles, and Output Picker
+    fireEvent.click(drawerToggle);
+    expect(drawerToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText(/NOT a brick-wall hardware limiter/i)).toBeTruthy();
+
+    // Enable DSP (works even before Start Audio Engine!)
+    const bypassSwitch = screen.getByRole("switch");
+    expect(bypassSwitch.getAttribute("aria-checked")).toBe("true"); // Bypass ON
+    fireEvent.click(bypassSwitch);
+    expect(fakeEngine.setDspConfig).toHaveBeenCalledWith({ dspEnabled: true });
+    expect(screen.getByRole("button", { name: /DSP: Active/i })).toBeTruthy();
+
+    // Toggle Compressor off
+    fireEvent.click(screen.getByLabelText(/Experimental Compressor/i));
+    expect(fakeEngine.setDspConfig).toHaveBeenCalledWith({ compressorEnabled: false });
+
+    // Select USB PA Mixer output
+    const outputSelect = await screen.findByLabelText<HTMLSelectElement>(/Audio Output Device/i);
+    fireEvent.change(outputSelect, { target: { value: "usb-mixer" } });
+    await waitFor(() => {
+      expect(fakeEngine.setOutputDevice).toHaveBeenCalledWith("usb-mixer");
+    });
+
+    // Simulate USB PA Mixer unplugged -> devicechange fires with only Default System Output
+    fakeEngine.listAudioOutputDevices.mockResolvedValueOnce([
+      { deviceId: "", label: "Default System Output" },
+    ]);
+    await act(async () => {
+      deviceChangeHandler?.();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(fakeEngine.setOutputDevice).toHaveBeenLastCalledWith("");
+      expect(screen.getByText(/Selected audio output disconnected/i)).toBeTruthy();
+    });
+  });
+
+  it("hides output selector and displays Safari/Firefox OS-default note when setSinkId is unsupported (T2.2)", async () => {
+    const api = createMockApiClient();
+    const fakeEngine = createFakeEngine({ outputSupported: false });
+    const connectSocket = vi.fn(
+      (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
+        cbs.onStatusChange?.("connected");
+        return {
+          requestSnapshot: vi.fn(),
+          emitCut: vi.fn(),
+          emitHostLevel: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      }
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/host/${ROOM_ID}`]}>
+        <Routes>
+          <Route
+            path="/host/:roomId"
+            element={
+              <HostConsole
+                apiClient={api}
+                createEngine={() => fakeEngine.engine}
+                connectSocket={connectSocket}
+              />
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /DSP: Bypass/i })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /DSP: Bypass/i }));
+    expect(screen.queryByRole("combobox", { name: /Audio Output Device/i })).toBeNull();
+    expect(screen.getByText(/Safari and Firefox use your OS default output/i)).toBeTruthy();
+  });
+
+  it("polls WebRTC telemetry only while drawer is open, displays honest ICE RTT/jitter/loss, manages Host Wake Lock, and toggles Keep-Awake Checklist (T2.5)", async () => {
+    const api = createMockApiClient();
+    const fakeEngine = createFakeEngine();
+    const getTelemetry = vi.fn().mockResolvedValue({
+      localCandidateType: "srflx" as const,
+      remoteCandidateType: "host" as const,
+      protocol: "udp",
+      iceRttMs: 48,
+      jitterMs: 6.5,
+      packetsLost: 1,
+      packetsReceived: 99,
+      packetLossPct: 1,
+    });
+    const connectHostAudio = vi.fn(
+      (): Promise<HostRoomConnection> =>
+        Promise.resolve({
+          getTelemetry,
+          disconnect: vi.fn().mockResolvedValue(undefined),
+        })
+    );
+    const connectSocket = vi.fn(
+      (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
+        cbs.onStatusChange?.("connected");
+        return {
+          requestSnapshot: vi.fn(),
+          emitCut: vi.fn(),
+          emitHostLevel: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      }
+    );
+
+    const wakeAcquire = vi.fn().mockResolvedValue("active");
+    const wakeRelease = vi.fn().mockResolvedValue(undefined);
+    const wakeDispose = vi.fn().mockResolvedValue(undefined);
+    const createWakeLock = vi.fn((opts: { onStatusChange?: (s: "active" | "inactive" | "unsupported") => void }) => ({
+      acquire: async () => {
+        await wakeAcquire();
+        opts.onStatusChange?.("active");
+        return "active" as const;
+      },
+      release: wakeRelease,
+      dispose: wakeDispose,
+      getStatus: () => "inactive" as const,
+    }));
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={[`/host/${ROOM_ID}`]}>
+        <Routes>
+          <Route
+            path="/host/:roomId"
+            element={
+              <HostConsole
+                apiClient={api}
+                createEngine={() => fakeEngine.engine}
+                connectHostAudio={connectHostAudio}
+                connectSocket={connectSocket}
+                createWakeLock={createWakeLock}
+              />
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(wakeAcquire).toHaveBeenCalledTimes(1);
+    });
+
+    // Start Audio Engine -> Telemetry drawer starts collapsed, so getTelemetry MUST NOT be polled yet
+    fireEvent.click(screen.getByRole("button", { name: /Start Audio Engine/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Audio Ready")).toBeTruthy();
+    });
+    expect(getTelemetry).not.toHaveBeenCalled();
+
+    // Open Telemetry drawer -> polls getTelemetry and shows honest ICE RTT + jitter + loss + Wake Lock
+    fireEvent.click(screen.getByRole("button", { name: /Telemetry/i }));
+    await waitFor(() => {
+      expect(getTelemetry).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/srflx \(UDP\)/i)).toBeTruthy();
+      expect(screen.getByText("48 ms")).toBeTruthy();
+      expect(screen.getByText("6.5 ms")).toBeTruthy();
+      expect(screen.getByText("1%")).toBeTruthy();
+      expect(
+        screen.getByText(/not end-to-end phone-to-PA acoustic latency/i)
+      ).toBeTruthy();
+    });
+
+    // Toggle Keep-Awake Checklist and check an item
+    fireEvent.click(screen.getByRole("button", { name: /Show Keep-Awake Checklist/i }));
+    const checkboxes = screen.getAllByRole<HTMLInputElement>("checkbox");
+    expect(checkboxes.length).toBeGreaterThanOrEqual(5);
+    fireEvent.click(checkboxes[0]!);
+    expect(screen.getByText(/1\/5 checked/i)).toBeTruthy();
+
+    // Unmount disposes Host Wake Lock cleanly
+    unmount();
+    expect(wakeDispose).toHaveBeenCalledTimes(1);
   });
 });

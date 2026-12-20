@@ -4,12 +4,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { AudioMeter } from "../components/AudioMeter.js";
 import { defaultApiClient, type ApiClient } from "../lib/apiClient.js";
+import { EMPTY_HOST_TELEMETRY, type HostAudioTelemetry } from "../lib/audioConstraints.js";
 import {
+  HOST_DSP_DEFAULTS,
+  HPF_FREQ_MAX_HZ,
+  HPF_FREQ_MIN_HZ,
   HostAudioEngine,
   MASTER_GAIN_DEFAULT,
   MASTER_GAIN_MAX,
   MASTER_GAIN_MIN,
   type AudioMeterReading,
+  type AudioOutputDevice,
+  type HostDspConfig,
 } from "../lib/hostAudioEngine.js";
 import {
   connectHostReceiveOnly,
@@ -30,6 +36,20 @@ import {
   type ControlSocketHandle,
   type SocketConnectionStatus,
 } from "../lib/socketClient.js";
+import {
+  createScreenWakeLockController,
+  type CreateWakeLockOptions,
+  type ScreenWakeLockController,
+  type WakeLockStatus,
+} from "../lib/wakeLock.js";
+
+const HOST_HYGIENE_ITEMS = [
+  "Plug laptop into wired AC power (avoid battery-saver throttling).",
+  "Disable OS sleep and screen saver for the duration of the event.",
+  "Keep this Host Console in its own dedicated browser window (not a background tab).",
+  "Exclude this site from Chrome Memory Saver / browser tab discard.",
+  "Keep a physical PA mixer channel mute fader within arm's reach.",
+] as const;
 
 export interface HostConsoleProps {
   apiClient?: ApiClient;
@@ -40,6 +60,7 @@ export interface HostConsoleProps {
     token: string,
     callbacks: ControlSocketCallbacks
   ) => ControlSocketHandle;
+  createWakeLock?: (options: CreateWakeLockOptions) => ScreenWakeLockController;
 }
 
 function generateIdempotencyKey(): string {
@@ -76,6 +97,7 @@ export function HostConsole({
   createEngine = () => new HostAudioEngine(),
   connectHostAudio = connectHostReceiveOnly,
   connectSocket = connectControlSocket,
+  createWakeLock = createScreenWakeLockController,
 }: HostConsoleProps) {
   const { roomId = "" } = useParams<{ roomId: string }>();
 
@@ -90,6 +112,21 @@ export function HostConsole({
   const [meter, setMeter] = useState<AudioMeterReading>({ rms: 0, peakDbfs: -60 });
   const [muted, setMuted] = useState(false);
   const [masterGain, setMasterGain] = useState(MASTER_GAIN_DEFAULT);
+  const [dspDrawerOpen, setDspDrawerOpen] = useState(false);
+  const [dspConfig, setDspConfig] = useState<HostDspConfig>(() => ({ ...HOST_DSP_DEFAULTS }));
+  const [outputSelectionSupported, setOutputSelectionSupported] = useState(false);
+  const [outputDevices, setOutputDevices] = useState<AudioOutputDevice[]>([]);
+  const [selectedOutputId, setSelectedOutputId] = useState("");
+  const [outputNotice, setOutputNotice] = useState<string | null>(null);
+  const [telemetryOpen, setTelemetryOpen] = useState(false);
+  const [telemetry, setTelemetry] = useState<HostAudioTelemetry>(() => ({
+    ...EMPTY_HOST_TELEMETRY,
+  }));
+  const [wakeLockStatus, setWakeLockStatus] = useState<WakeLockStatus>("inactive");
+  const [hygieneOpen, setHygieneOpen] = useState(false);
+  const [hygieneChecked, setHygieneChecked] = useState<boolean[]>(() =>
+    HOST_HYGIENE_ITEMS.map(() => false)
+  );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [showQrModal, setShowQrModal] = useState(false);
@@ -102,6 +139,7 @@ export function HostConsole({
   const socketRef = useRef<ControlSocketHandle | null>(null);
   const engineRef = useRef<HostAudioEngine | null>(null);
   const audioRoomRef = useRef<HostRoomConnection | null>(null);
+  const wakeLockRef = useRef<ScreenWakeLockController | null>(null);
   const snapshotRef = useRef<RoomSnapshot | null>(null);
   const activeSpeakerRef = useRef<ActiveSpeaker | null>(null);
   const subscribedIdentityRef = useRef<string | null>(null);
@@ -110,6 +148,8 @@ export function HostConsole({
   const approvingInFlightRef = useRef(false);
   const audioStartedRef = useRef(false);
   const mutedRef = useRef(false);
+  const dspConfigRef = useRef<HostDspConfig>(dspConfig);
+  const selectedOutputIdRef = useRef(selectedOutputId);
   const lastLevelEmitMsRef = useRef(0);
   const relayedNonZeroLevelRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -118,6 +158,42 @@ export function HostConsole({
   activeSpeakerRef.current = snapshot?.activeSpeaker ?? null;
   audioStartedRef.current = audioStarted;
   mutedRef.current = muted;
+  dspConfigRef.current = dspConfig;
+  selectedOutputIdRef.current = selectedOutputId;
+
+  const getOrCreateEngine = useCallback((): HostAudioEngine => {
+    if (!engineRef.current) {
+      engineRef.current = createEngine();
+    }
+    return engineRef.current;
+  }, [createEngine]);
+
+  const refreshOutputDevices = useCallback(async () => {
+    const engine = getOrCreateEngine();
+    const supported = engine.isOutputSelectionSupported();
+    if (mountedRef.current) {
+      setOutputSelectionSupported(supported);
+    }
+    if (!supported) {
+      return;
+    }
+
+    const devices = await engine.listAudioOutputDevices();
+    if (!mountedRef.current) return;
+    setOutputDevices(devices);
+
+    // Safeguard: if a previously selected non-default USB/external output disappeared
+    // (e.g., unplugged), fall back automatically to Default System Output ("") with a notice.
+    const currentId = selectedOutputIdRef.current;
+    if (currentId !== "" && !devices.some((d) => d.deviceId === currentId)) {
+      selectedOutputIdRef.current = "";
+      setSelectedOutputId("");
+      setOutputNotice(
+        "Selected audio output disconnected — reverted to Default System Output."
+      );
+      await engine.setOutputDevice("");
+    }
+  }, [getOrCreateEngine]);
 
   const emitZeroHostLevelIfNeeded = useCallback(() => {
     if (relayedNonZeroLevelRef.current) {
@@ -143,11 +219,14 @@ export function HostConsole({
     engineRef.current?.detachRemoteTrack();
     subscribedIdentityRef.current = null;
     ackedSessionIdRef.current = null;
+    void wakeLockRef.current?.release();
 
     if (mountedRef.current) {
       setSocketStatus("disconnected");
       setAudioStarted(false);
       setAudioStatus("idle");
+      setTelemetryOpen(false);
+      setTelemetry({ ...EMPTY_HOST_TELEMETRY });
       setShowQrModal(false);
       setConfirmEndOpen(false);
     }
@@ -210,6 +289,86 @@ export function HostConsole({
   useEffect(() => {
     tryAckActiveSession();
   }, [snapshot?.activeSpeaker?.sessionId, snapshot?.activeSpeaker?.trackLiveAt, tryAckActiveSession]);
+
+  // Feature-detect output device switching safely before Start Audio Engine and track devicechange.
+  useEffect(() => {
+    if (!session?.hostToken || !roomId) return;
+    void refreshOutputDevices();
+
+    const mediaDevices =
+      typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
+    if (!mediaDevices || typeof mediaDevices.addEventListener !== "function") {
+      return;
+    }
+
+    const onDeviceChange = () => {
+      void refreshOutputDevices();
+    };
+    mediaDevices.addEventListener("devicechange", onDeviceChange);
+    return () => {
+      mediaDevices.removeEventListener("devicechange", onDeviceChange);
+    };
+  }, [refreshOutputDevices, roomId, session?.hostToken]);
+
+  // Best-effort Host Screen Wake Lock while console is open on an active room (T2.5).
+  useEffect(() => {
+    if (!session?.hostToken || !roomId) return;
+    const controller = createWakeLock({
+      onStatusChange: (status) => {
+        if (mountedRef.current) {
+          setWakeLockStatus(status);
+        }
+      },
+    });
+    wakeLockRef.current = controller;
+    setWakeLockStatus(controller.getStatus());
+
+    if (snapshotRef.current?.status !== "ENDED") {
+      void controller.acquire();
+    }
+
+    return () => {
+      wakeLockRef.current = null;
+      void controller.dispose();
+    };
+  }, [createWakeLock, roomId, session?.hostToken]);
+
+  // Poll WebRTC getStats() ONLY while the Telemetry drawer is open and host audio is connected (T2.5).
+  // Strictly guarded by `cancelled` so an in-flight promise never updates state after close/unmount.
+  useEffect(() => {
+    if (!telemetryOpen || audioStatus !== "connected" || snapshot?.status === "ENDED") {
+      return;
+    }
+
+    let cancelled = false;
+    const poll = async () => {
+      const conn = audioRoomRef.current;
+      if (!conn?.getTelemetry) {
+        if (!cancelled && mountedRef.current) {
+          setTelemetry({ ...EMPTY_HOST_TELEMETRY });
+        }
+        return;
+      }
+      try {
+        const reading = await conn.getTelemetry();
+        if (!cancelled && mountedRef.current) {
+          setTelemetry(reading);
+        }
+      } catch {
+        // Ignore transient stats errors.
+      }
+    };
+
+    void poll();
+    const intervalId = window.setInterval(() => {
+      void poll();
+    }, 2000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [audioStatus, snapshot?.status, telemetryOpen]);
 
   // 1-second clock for live grace / slot countdowns while a speaker is active.
   useEffect(() => {
@@ -448,12 +607,8 @@ export function HostConsole({
       await prevRoom.disconnect().catch(() => undefined);
     }
 
-    let engine = engineRef.current;
-    if (!engine) {
-      engine = createEngine();
-      engineRef.current = engine;
-    }
-    const activeEngine = engine;
+    const activeEngine = getOrCreateEngine();
+    activeEngine.setDspConfig(dspConfigRef.current);
 
     try {
       await activeEngine.init((reading) => {
@@ -473,6 +628,7 @@ export function HostConsole({
       });
       activeEngine.setMasterGain(masterGain);
       activeEngine.setMuted(muted);
+      void refreshOutputDevices();
 
       const grant = await apiClient.issueHostMediaToken(roomId, hostToken);
       if (!mountedRef.current) return;
@@ -538,6 +694,29 @@ export function HostConsole({
   const handleGainChange = (nextGain: number) => {
     setMasterGain(nextGain);
     engineRef.current?.setMasterGain(nextGain);
+  };
+
+  const handleUpdateDsp = (partial: Partial<HostDspConfig>) => {
+    const engine = getOrCreateEngine();
+    const updated = engine.setDspConfig(partial);
+    dspConfigRef.current = updated;
+    setDspConfig(updated);
+  };
+
+  const handleSelectOutputDevice = async (deviceId: string) => {
+    setOutputNotice(null);
+    const engine = getOrCreateEngine();
+    const result = await engine.setOutputDevice(deviceId);
+    if (!mountedRef.current) return;
+
+    if (result.ok) {
+      selectedOutputIdRef.current = result.deviceId;
+      setSelectedOutputId(result.deviceId);
+    } else {
+      selectedOutputIdRef.current = "";
+      setSelectedOutputId("");
+      setOutputNotice(result.message);
+    }
   };
 
   const handleTestTone = () => {
@@ -1010,13 +1189,237 @@ export function HostConsole({
                 onChange={(e) => handleGainChange(Number(e.target.value))}
                 className="w-32 accent-emerald-400"
               />
-              <span className="rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-400">
-                DSP: Bypass (not a brick-wall limiter)
-              </span>
+              <button
+                type="button"
+                aria-expanded={dspDrawerOpen}
+                aria-controls="host-dsp-drawer"
+                onClick={() => setDspDrawerOpen((open) => !open)}
+                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                  dspConfig.dspEnabled
+                    ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                    : "border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
+                }`}
+              >
+                {dspConfig.dspEnabled ? "DSP: Active" : "DSP: Bypass"} {dspDrawerOpen ? "▴" : "▾"}
+              </button>
+
+              <button
+                type="button"
+                aria-expanded={telemetryOpen}
+                aria-controls="host-telemetry-drawer"
+                onClick={() => setTelemetryOpen((open) => !open)}
+                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                  telemetryOpen
+                    ? "border-indigo-500/50 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25"
+                    : "border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
+                }`}
+              >
+                Telemetry {telemetryOpen ? "▴" : "▾"}
+              </button>
             </div>
           </div>
 
           <AudioMeter reading={meter} muted={muted} />
+
+          {/* Collapsible WebRTC Diagnostics Drawer (T2.5) */}
+          {telemetryOpen && (
+            <div
+              id="host-telemetry-drawer"
+              aria-label="WebRTC Diagnostics"
+              className="flex flex-col gap-3 rounded-lg border border-slate-800 bg-slate-950/80 p-4 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-white">WebRTC Audio Diagnostics</span>
+                <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
+                  Wake Lock:{" "}
+                  <strong
+                    className={
+                      wakeLockStatus === "active"
+                        ? "text-emerald-300"
+                        : wakeLockStatus === "unsupported"
+                          ? "text-slate-400"
+                          : "text-amber-300"
+                    }
+                  >
+                    {wakeLockStatus === "active"
+                      ? "Active"
+                      : wakeLockStatus === "unsupported"
+                        ? "Unsupported"
+                        : "Inactive"}
+                  </strong>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    ICE Candidate
+                  </div>
+                  <div className="mt-1 font-mono text-sm font-semibold text-white">
+                    {telemetry.localCandidateType}
+                    {telemetry.protocol ? ` (${telemetry.protocol.toUpperCase()})` : ""}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    ICE RTT (Transport)
+                  </div>
+                  <div className="mt-1 font-mono text-sm font-semibold text-white">
+                    {telemetry.iceRttMs !== null ? `${telemetry.iceRttMs} ms` : "—"}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">Jitter</div>
+                  <div className="mt-1 font-mono text-sm font-semibold text-white">
+                    {telemetry.jitterMs !== null ? `${telemetry.jitterMs} ms` : "—"}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    Packet Loss
+                  </div>
+                  <div className="mt-1 font-mono text-sm font-semibold text-white">
+                    {telemetry.packetLossPct !== null ? `${telemetry.packetLossPct}%` : "—"}
+                  </div>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-400">
+                ICE RTT measures WebRTC transport round-trip only — it is not end-to-end phone-to-PA
+                acoustic latency. Stats populate when a remote speaker track is live.
+              </p>
+            </div>
+          )}
+
+          {/* Collapsible Experimental DSP & Output Device Drawer (T2.2) */}
+          {dspDrawerOpen && (
+            <div
+              id="host-dsp-drawer"
+              className="flex flex-col gap-3 rounded-lg border border-slate-800 bg-slate-950/80 p-4 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-semibold text-white">
+                    Experimental Web Audio DSP &amp; Output Routing
+                  </span>
+                  <span className="text-[11px] text-amber-200/90">
+                    Experimental smoothing only — NOT a brick-wall hardware limiter and does not
+                    guarantee feedback immunity. Keep a physical mixer mute reachable.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={!dspConfig.dspEnabled}
+                  onClick={() => handleUpdateDsp({ dspEnabled: !dspConfig.dspEnabled })}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    !dspConfig.dspEnabled
+                      ? "border border-slate-600 bg-slate-800 text-slate-100 hover:bg-slate-700"
+                      : "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
+                  }`}
+                >
+                  {dspConfig.dspEnabled ? "Bypass DSP (Turn Off)" : "Bypass ON — Enable DSP"}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 border-t border-slate-800/80 pt-3 md:grid-cols-3">
+                {/* 120 Hz High-Pass Filter */}
+                <div className="flex flex-col gap-2 rounded-lg border border-slate-800 bg-slate-900/70 p-3">
+                  <label className="flex items-center gap-2 font-medium text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={dspConfig.hpfEnabled}
+                      disabled={!dspConfig.dspEnabled}
+                      onChange={(e) => handleUpdateDsp({ hpfEnabled: e.target.checked })}
+                      className="accent-emerald-400"
+                    />
+                    <span>High-Pass Filter ({dspConfig.hpfFrequencyHz} Hz)</span>
+                  </label>
+                  <input
+                    aria-label="High-Pass Filter Frequency"
+                    type="range"
+                    min={HPF_FREQ_MIN_HZ}
+                    max={HPF_FREQ_MAX_HZ}
+                    step={5}
+                    disabled={!dspConfig.dspEnabled || !dspConfig.hpfEnabled}
+                    value={dspConfig.hpfFrequencyHz}
+                    onChange={(e) => handleUpdateDsp({ hpfFrequencyHz: Number(e.target.value) })}
+                    className="w-full accent-emerald-400 disabled:opacity-40"
+                  />
+                  <span className="text-[11px] text-slate-400">
+                    Reduces handling rumble (80–150 Hz, Q = 0.707).
+                  </span>
+                </div>
+
+                {/* Experimental Dynamics Compressor */}
+                <div className="flex flex-col gap-2 rounded-lg border border-slate-800 bg-slate-900/70 p-3">
+                  <label className="flex items-center gap-2 font-medium text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={dspConfig.compressorEnabled}
+                      disabled={!dspConfig.dspEnabled}
+                      onChange={(e) => handleUpdateDsp({ compressorEnabled: e.target.checked })}
+                      className="accent-emerald-400"
+                    />
+                    <span>Experimental Compressor</span>
+                  </label>
+                  <span className="text-[11px] text-slate-400">
+                    Threshold -18 dB · Knee 12 dB · Ratio 12:1 · 3 ms attack. Not a brick-wall
+                    limiter.
+                  </span>
+                </div>
+
+                {/* Audio Output Device Picker (Chromium setSinkId) */}
+                <div className="flex flex-col gap-2 rounded-lg border border-slate-800 bg-slate-900/70 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="host-output-device" className="font-medium text-slate-200">
+                      Audio Output Device
+                    </label>
+                    {outputSelectionSupported && (
+                      <button
+                        type="button"
+                        onClick={() => void refreshOutputDevices()}
+                        className="text-[11px] text-emerald-300 hover:underline"
+                      >
+                        Refresh
+                      </button>
+                    )}
+                  </div>
+                  {outputSelectionSupported ? (
+                    <select
+                      id="host-output-device"
+                      value={selectedOutputId}
+                      onChange={(e) => void handleSelectOutputDevice(e.target.value)}
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
+                    >
+                      {outputDevices.length === 0 ? (
+                        <option value="">Default System Output</option>
+                      ) : (
+                        outputDevices.map((device) => (
+                          <option key={device.deviceId || "default"} value={device.deviceId}>
+                            {device.label}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  ) : (
+                    <p className="text-[11px] text-slate-400">
+                      Output device switching is supported on Chromium browsers in HTTPS; Safari and
+                      Firefox use your OS default output.
+                    </p>
+                  )}
+                  {outputNotice && (
+                    <p role="status" className="text-[11px] text-amber-300">
+                      {outputNotice}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -1230,11 +1633,48 @@ export function HostConsole({
         </div>
       </section>
 
-      {/* Host Laptop Hygiene Reminder (docs/UI_SPEC.md & TDD §2.4) */}
-      <footer className="rounded-xl border border-slate-800/80 bg-slate-900/50 px-4 py-3 text-xs text-slate-400">
-        Host hygiene: keep this laptop on wired power, disable OS sleep, keep the Host Console in
-        its own browser window, exclude this site from browser tab-discard / Memory Saver, and keep
-        a physical mixer mute fader reachable.
+      {/* Interactive Host Keep-Awake & Tab-Discard Checklist (T2.5, docs/UI_SPEC.md & TDD §2.4) */}
+      <footer className="rounded-xl border border-slate-800/80 bg-slate-900/50 px-4 py-3 text-xs text-slate-300">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <span className="font-semibold text-slate-200">Host Laptop Hygiene</span>
+            <span className="text-[11px] text-slate-400">
+              {hygieneChecked.filter(Boolean).length}/{HOST_HYGIENE_ITEMS.length} checked · Wake
+              Lock: {wakeLockStatus}
+            </span>
+          </div>
+          <button
+            type="button"
+            aria-expanded={hygieneOpen}
+            aria-controls="host-hygiene-checklist"
+            onClick={() => setHygieneOpen((open) => !open)}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
+          >
+            {hygieneOpen ? "Hide Keep-Awake Checklist ▴" : "Show Keep-Awake Checklist ▾"}
+          </button>
+        </div>
+
+        {hygieneOpen && (
+          <ul id="host-hygiene-checklist" className="mt-3 flex flex-col gap-2 border-t border-slate-800 pt-3">
+            {HOST_HYGIENE_ITEMS.map((item, idx) => (
+              <li key={item}>
+                <label className="flex cursor-pointer items-start gap-2.5 text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={hygieneChecked[idx] ?? false}
+                    onChange={() =>
+                      setHygieneChecked((prev) => prev.map((v, i) => (i === idx ? !v : v)))
+                    }
+                    className="mt-0.5 accent-emerald-400"
+                  />
+                  <span className={hygieneChecked[idx] ? "text-slate-500 line-through" : ""}>
+                    {item}
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        )}
       </footer>
     </main>
   );

@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  EMPTY_HOST_TELEMETRY,
   buildSafeAudioConstraints,
   createTransmitController,
   extractTrackSettings,
+  parseHostAudioTelemetry,
   parseIceDiagnostics,
 } from "./audioConstraints.js";
 
@@ -141,5 +143,72 @@ describe("createTransmitController (single-flight PTT serialization)", () => {
     expect(order).toEqual(["unmute:start", "unmute:done", "mute"]);
     expect(track.mute).toHaveBeenCalledTimes(1);
     expect(controller.getDesiredState()).toBe(false);
+  });
+});
+
+describe("parseHostAudioTelemetry (T2.5)", () => {
+  it("extracts ICE candidate type, ICE RTT, inbound audio jitter, and packet loss percentage", () => {
+    const fakeReport: Array<[string, unknown]> = [
+      ["t1", { id: "t1", type: "transport", selectedCandidatePairId: "pair-1" }],
+      ["lc1", { id: "lc1", type: "local-candidate", candidateType: "relay", protocol: "udp" }],
+      ["rc1", { id: "rc1", type: "remote-candidate", candidateType: "host", protocol: "udp" }],
+      [
+        "pair-1",
+        {
+          id: "pair-1",
+          type: "candidate-pair",
+          state: "succeeded",
+          nominated: true,
+          localCandidateId: "lc1",
+          remoteCandidateId: "rc1",
+          currentRoundTripTime: 0.062,
+        },
+      ],
+      [
+        "in-audio-1",
+        {
+          id: "in-audio-1",
+          type: "inbound-rtp",
+          kind: "audio",
+          jitter: 0.0143,
+          packetsLost: 3,
+          packetsReceived: 197,
+        },
+      ],
+    ];
+
+    expect(parseHostAudioTelemetry(fakeReport)).toEqual({
+      localCandidateType: "relay",
+      remoteCandidateType: "host",
+      protocol: "udp",
+      iceRttMs: 62,
+      jitterMs: 14.3,
+      packetsLost: 3,
+      packetsReceived: 197,
+      packetLossPct: 1.5,
+    });
+  });
+
+  it("returns EMPTY_HOST_TELEMETRY cleanly on missing reports and clamps negative packet loss", () => {
+    expect(parseHostAudioTelemetry(undefined)).toEqual(EMPTY_HOST_TELEMETRY);
+    expect(
+      parseHostAudioTelemetry([
+        [
+          "in-audio-1",
+          {
+            type: "inbound-rtp",
+            kind: "audio",
+            jitter: 0.005,
+            packetsLost: -2,
+            packetsReceived: 100,
+          },
+        ],
+      ])
+    ).toMatchObject({
+      jitterMs: 5,
+      packetsLost: 0,
+      packetsReceived: 100,
+      packetLossPct: 0,
+    });
   });
 });

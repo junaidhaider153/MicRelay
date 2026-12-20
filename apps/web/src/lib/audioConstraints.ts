@@ -36,6 +36,29 @@ export interface IceDiagnostics {
   currentRoundTripTimeMs: number | null;
 }
 
+export interface HostAudioTelemetry {
+  localCandidateType: IceCandidateKind;
+  remoteCandidateType: IceCandidateKind;
+  protocol: string | null;
+  /** ICE transport RTT only (ms) — NOT end-to-end phone-to-PA latency (AGENTS.md §1.6). */
+  iceRttMs: number | null;
+  jitterMs: number | null;
+  packetsLost: number | null;
+  packetsReceived: number | null;
+  packetLossPct: number | null;
+}
+
+export const EMPTY_HOST_TELEMETRY: Readonly<HostAudioTelemetry> = {
+  localCandidateType: "unknown",
+  remoteCandidateType: "unknown",
+  protocol: null,
+  iceRttMs: null,
+  jitterMs: null,
+  packetsLost: null,
+  packetsReceived: null,
+  packetLossPct: null,
+};
+
 /**
  * Builds getUserMedia / LiveKit AudioCaptureOptions while feature-detecting
  * supported constraints so restricted mobile browsers never throw OverconstrainedError.
@@ -167,6 +190,69 @@ export function parseIceDiagnostics(
       Number.isFinite(activePair.currentRoundTripTime)
         ? Math.round(activePair.currentRoundTripTime * 1000)
         : null,
+  };
+}
+
+/**
+ * Parses host receive-only WebRTC telemetry from an RTCStatsReport (Ticket T2.5).
+ * Combines active ICE candidate pair diagnostics with inbound audio RTP jitter & packet loss.
+ */
+export function parseHostAudioTelemetry(
+  report: Iterable<[string, unknown]> | RTCStatsReport | undefined | null
+): HostAudioTelemetry {
+  if (!report) {
+    return { ...EMPTY_HOST_TELEMETRY };
+  }
+
+  const entries: Array<[string, unknown]> = Array.from(report);
+  const ice = parseIceDiagnostics(entries);
+
+  let jitterMs: number | null = null;
+  let packetsLost: number | null = null;
+  let packetsReceived: number | null = null;
+
+  for (const [, raw] of entries) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const stat = raw as {
+      type?: unknown;
+      kind?: unknown;
+      mediaType?: unknown;
+      jitter?: unknown;
+      packetsLost?: unknown;
+      packetsReceived?: unknown;
+    };
+
+    const isInboundAudio =
+      stat.type === "inbound-rtp" && (stat.kind === "audio" || stat.mediaType === "audio");
+    if (!isInboundAudio) continue;
+
+    if (typeof stat.jitter === "number" && Number.isFinite(stat.jitter) && stat.jitter >= 0) {
+      jitterMs = Math.round(stat.jitter * 1000 * 10) / 10;
+    }
+    if (typeof stat.packetsLost === "number" && Number.isFinite(stat.packetsLost)) {
+      packetsLost = Math.max(0, Math.round(stat.packetsLost));
+    }
+    if (typeof stat.packetsReceived === "number" && Number.isFinite(stat.packetsReceived)) {
+      packetsReceived = Math.max(0, Math.round(stat.packetsReceived));
+    }
+    break;
+  }
+
+  let packetLossPct: number | null = null;
+  if (packetsLost !== null && packetsReceived !== null) {
+    const total = packetsLost + packetsReceived;
+    packetLossPct = total > 0 ? Math.round((packetsLost / total) * 1000) / 10 : 0;
+  }
+
+  return {
+    localCandidateType: ice.localCandidateType,
+    remoteCandidateType: ice.remoteCandidateType,
+    protocol: ice.protocol,
+    iceRttMs: ice.currentRoundTripTimeMs,
+    jitterMs,
+    packetsLost,
+    packetsReceived,
+    packetLossPct,
   };
 }
 

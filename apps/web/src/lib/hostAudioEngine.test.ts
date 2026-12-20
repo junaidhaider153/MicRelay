@@ -1,9 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
-import { HostAudioEngine, type AudioMeterReading } from "./hostAudioEngine.js";
+import {
+  HOST_DSP_DEFAULTS,
+  HostAudioEngine,
+  type AudioMeterReading,
+} from "./hostAudioEngine.js";
 
-function createFakeAudioContext() {
-  const gainNodes: Array<{ gain: { value: number }; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = [];
-  const sourceNodes: Array<{ connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = [];
+function createFakeAudioContext(options: { withSetSinkId?: boolean } = {}) {
+  const gainNodes: Array<{
+    gain: { value: number };
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+  }> = [];
+  const sourceNodes: Array<{
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+  }> = [];
   const oscillators: Array<{
     type: string;
     frequency: { value: number };
@@ -13,6 +24,24 @@ function createFakeAudioContext() {
     stop: ReturnType<typeof vi.fn>;
     onended: (() => void) | null;
   }> = [];
+
+  const hpfNode = {
+    type: "lowpass" as BiquadFilterType,
+    frequency: { value: 350 },
+    Q: { value: 1 },
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+  };
+
+  const compressorNode = {
+    threshold: { value: -24 },
+    knee: { value: 30 },
+    ratio: { value: 12 },
+    attack: { value: 0.003 },
+    release: { value: 0.25 },
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+  };
 
   let sampleValue = 0.5;
   const analyser = {
@@ -25,10 +54,15 @@ function createFakeAudioContext() {
     }),
   };
 
+  const setSinkId = options.withSetSinkId
+    ? vi.fn<(sinkId: string) => Promise<void>>().mockResolvedValue(undefined)
+    : undefined;
+
   const ctx = {
     state: "suspended" as AudioContextState,
     currentTime: 10,
     destination: { kind: "destination" },
+    ...(setSinkId ? { setSinkId } : {}),
     resume: vi.fn(async () => {
       ctx.state = "running";
       await Promise.resolve();
@@ -46,6 +80,8 @@ function createFakeAudioContext() {
       gainNodes.push(node);
       return node;
     }),
+    createBiquadFilter: vi.fn(() => hpfNode),
+    createDynamicsCompressor: vi.fn(() => compressorNode),
     createAnalyser: vi.fn(() => analyser),
     createMediaStreamSource: vi.fn(() => {
       const node = {
@@ -73,10 +109,13 @@ function createFakeAudioContext() {
   return {
     ctx: ctx as unknown as AudioContext,
     rawCtx: ctx,
+    hpfNode,
+    compressorNode,
     analyser,
     gainNodes,
     sourceNodes,
     oscillators,
+    setSinkId,
     setSampleValue(v: number) {
       sampleValue = v;
     },
@@ -107,7 +146,7 @@ function createFakeAudioElement() {
 }
 
 describe("HostAudioEngine", () => {
-  it("resumes AudioContext on init, emits RMS readings, and never calls getUserMedia", async () => {
+  it("resumes AudioContext on init in DSP Bypass mode, emits RMS readings, and never calls getUserMedia", async () => {
     const fake = createFakeAudioContext();
     const getUserMediaSpy = vi.fn();
     Object.defineProperty(navigator, "mediaDevices", {
@@ -127,7 +166,20 @@ describe("HostAudioEngine", () => {
       cancelAnimationFrame: cancelRaf,
     });
 
+    expect(engine.currentDspConfig).toEqual(HOST_DSP_DEFAULTS);
+    expect(engine.currentDspConfig.dspEnabled).toBe(false);
+
     await engine.init((r) => readings.push(r));
+
+    const inputNode = fake.gainNodes[0];
+    const masterGain = fake.gainNodes[1];
+
+    // Default Bypass routes inputNode -> masterGainNode directly (no HPF or compressor in path).
+    expect(inputNode?.connect).toHaveBeenLastCalledWith(masterGain);
+    expect(fake.hpfNode.connect).not.toHaveBeenCalled();
+    expect(fake.compressorNode.connect).not.toHaveBeenCalled();
+    expect(masterGain?.connect).toHaveBeenCalledWith(fake.analyser);
+    expect(fake.analyser.connect).toHaveBeenCalledWith(fake.rawCtx.destination);
 
     expect(fake.rawCtx.resume).toHaveBeenCalledTimes(1);
     expect(getUserMediaSpy).not.toHaveBeenCalled();
@@ -138,6 +190,8 @@ describe("HostAudioEngine", () => {
 
     await engine.dispose();
     expect(cancelRaf).toHaveBeenCalledWith(42);
+    expect(fake.hpfNode.disconnect).toHaveBeenCalled();
+    expect(fake.compressorNode.disconnect).toHaveBeenCalled();
     expect(fake.rawCtx.close).toHaveBeenCalledTimes(1);
   });
 
@@ -191,7 +245,8 @@ describe("HostAudioEngine", () => {
     });
 
     await engine.init();
-    const masterGain = fake.gainNodes[0];
+    // gainNodes[0] = inputNode (unity), gainNodes[1] = masterGainNode
+    const masterGain = fake.gainNodes[1];
     expect(masterGain?.gain.value).toBe(1.0);
 
     engine.setMasterGain(2.5);
@@ -210,6 +265,125 @@ describe("HostAudioEngine", () => {
     expect(fake.oscillators[0]?.frequency.value).toBe(440);
     expect(fake.oscillators[0]?.start).toHaveBeenCalledWith(10);
     expect(fake.oscillators[0]?.stop).toHaveBeenCalledWith(10.8);
+
+    await engine.dispose();
+  });
+
+  it("supports pre-init setDspConfig and live DSP stage toggling without disconnecting sourceNode or masterGain->analyser (T2.2)", async () => {
+    const fake = createFakeAudioContext();
+    const engine = new HostAudioEngine({
+      createAudioContext: () => fake.ctx,
+      createMediaStream: (tracks) => ({ tracks }) as unknown as MediaStream,
+      createAudioElement: () => createFakeAudioElement().el,
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: vi.fn(),
+    });
+
+    // Safe to configure BEFORE init(): stored and applied automatically during init().
+    engine.setDspConfig({ dspEnabled: true, hpfFrequencyHz: 140 });
+    await engine.init();
+
+    const inputNode = fake.gainNodes[0]!;
+    const masterGain = fake.gainNodes[1]!;
+
+    expect(fake.hpfNode.type).toBe("highpass");
+    expect(fake.hpfNode.frequency.value).toBe(140);
+    expect(fake.hpfNode.Q.value).toBe(0.707);
+    expect(fake.compressorNode.threshold.value).toBe(-18);
+    expect(fake.compressorNode.knee.value).toBe(12);
+    expect(fake.compressorNode.ratio.value).toBe(12);
+    expect(fake.compressorNode.attack.value).toBe(0.003);
+    expect(fake.compressorNode.release.value).toBe(0.15);
+
+    expect(inputNode.connect).toHaveBeenLastCalledWith(fake.hpfNode);
+    expect(fake.hpfNode.connect).toHaveBeenLastCalledWith(fake.compressorNode);
+    expect(fake.compressorNode.connect).toHaveBeenLastCalledWith(masterGain);
+
+    // Attach live track -> connects to inputNode
+    engine.attachRemoteTrack({ id: "live-1" } as MediaStreamTrack);
+    expect(fake.sourceNodes[0]?.connect).toHaveBeenCalledWith(inputNode);
+
+    // Disable compressor only -> inputNode -> hpfNode -> masterGainNode
+    engine.setDspConfig({ compressorEnabled: false });
+    expect(inputNode.connect).toHaveBeenLastCalledWith(fake.hpfNode);
+    expect(fake.hpfNode.connect).toHaveBeenLastCalledWith(masterGain);
+
+    // Disable HPF, enable compressor -> inputNode -> compressorNode -> masterGainNode
+    engine.setDspConfig({ hpfEnabled: false, compressorEnabled: true });
+    expect(inputNode.connect).toHaveBeenLastCalledWith(fake.compressorNode);
+    expect(fake.compressorNode.connect).toHaveBeenLastCalledWith(masterGain);
+
+    // Return to Bypass -> inputNode -> masterGainNode
+    engine.setDspConfig({ dspEnabled: false });
+    expect(inputNode.connect).toHaveBeenLastCalledWith(masterGain);
+
+    // CRITICAL: sourceNode and masterGain -> analyser were NEVER disconnected during live DSP toggles!
+    expect(fake.sourceNodes[0]?.disconnect).not.toHaveBeenCalled();
+    expect(masterGain.disconnect).not.toHaveBeenCalled();
+    expect(fake.analyser.disconnect).not.toHaveBeenCalled();
+
+    await engine.dispose();
+  });
+
+  it("feature-detects AudioContext.setSinkId, enumerates audiooutput devices, and recovers cleanly on NotFoundError / NotAllowedError (T2.2)", async () => {
+    const unsupportedFake = createFakeAudioContext({ withSetSinkId: false });
+    const unsupportedEngine = new HostAudioEngine({
+      createAudioContext: () => unsupportedFake.ctx,
+      supportsSetSinkId: () => false,
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: vi.fn(),
+    });
+    expect(unsupportedEngine.isOutputSelectionSupported()).toBe(false);
+    expect(await unsupportedEngine.setOutputDevice("usb-mixer")).toMatchObject({
+      ok: false,
+      code: "UNSUPPORTED",
+    });
+
+    const supportedFake = createFakeAudioContext({ withSetSinkId: true });
+    const engine = new HostAudioEngine({
+      createAudioContext: () => supportedFake.ctx,
+      supportsSetSinkId: () => true,
+      enumerateDevices: () =>
+        Promise.resolve([
+          { deviceId: "mic-1", kind: "audioinput", label: "Built-in Mic" } as MediaDeviceInfo,
+          { deviceId: "default", kind: "audiooutput", label: "" } as MediaDeviceInfo,
+          { deviceId: "usb-mixer", kind: "audiooutput", label: "Scarlett 2i2 USB" } as MediaDeviceInfo,
+          { deviceId: "hdmi-2", kind: "audiooutput", label: "" } as MediaDeviceInfo,
+        ]),
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: vi.fn(),
+    });
+
+    expect(engine.isOutputSelectionSupported()).toBe(true);
+    const devices = await engine.listAudioOutputDevices();
+    expect(devices).toEqual([
+      { deviceId: "", label: "Default System Output" },
+      { deviceId: "usb-mixer", label: "Scarlett 2i2 USB" },
+      { deviceId: "hdmi-2", label: "Output Device #1" },
+    ]);
+
+    // Pre-init selection is stored and applied when init() runs
+    expect(await engine.setOutputDevice("usb-mixer")).toEqual({ ok: true, deviceId: "usb-mixer" });
+    await engine.init();
+    expect(supportedFake.setSinkId).toHaveBeenCalledWith("usb-mixer");
+    expect(engine.currentOutputDeviceId).toBe("usb-mixer");
+
+    // NotFoundError falls back cleanly to ""
+    const notFound = new Error("Requested device not found");
+    notFound.name = "NotFoundError";
+    supportedFake.setSinkId!.mockRejectedValueOnce(notFound).mockResolvedValueOnce(undefined);
+    const notFoundRes = await engine.setOutputDevice("missing-dev");
+    expect(notFoundRes).toMatchObject({ ok: false, code: "NOT_FOUND" });
+    expect(engine.currentOutputDeviceId).toBe("");
+    expect(supportedFake.setSinkId).toHaveBeenLastCalledWith("");
+
+    // NotAllowedError falls back cleanly to ""
+    const notAllowed = new Error("Not allowed");
+    notAllowed.name = "NotAllowedError";
+    supportedFake.setSinkId!.mockRejectedValueOnce(notAllowed).mockResolvedValueOnce(undefined);
+    const notAllowedRes = await engine.setOutputDevice("blocked-dev");
+    expect(notAllowedRes).toMatchObject({ ok: false, code: "NOT_ALLOWED" });
+    expect(engine.currentOutputDeviceId).toBe("");
 
     await engine.dispose();
   });
