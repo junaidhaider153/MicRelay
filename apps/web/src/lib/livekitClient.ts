@@ -37,6 +37,8 @@ export interface RemoteAudioTrackEvent {
 export interface ConnectHostReceiveOnlyOptions {
   livekitUrl: string;
   token: string;
+  /** Optional diagnostic flag (T3.2 Row 5): forces ICE relay-only (`TURN/TLS`) transport. */
+  forceRelay?: boolean;
   onAudioTrackSubscribed: (event: RemoteAudioTrackEvent) => void;
   onAudioTrackUnsubscribed: (event: { participantIdentity: string; trackSid: string }) => void;
   onConnectionStateChanged?: (state: HostConnectionState) => void;
@@ -137,6 +139,7 @@ export async function connectHostReceiveOnly(
     options.onConnectionStateChanged?.("connecting");
     await room.connect(options.livekitUrl, options.token, {
       autoSubscribe: true,
+      ...(options.forceRelay ? { rtcConfig: { iceTransportPolicy: "relay" } } : {}),
     });
     options.onConnectionStateChanged?.("connected");
   } catch (err) {
@@ -171,6 +174,8 @@ export async function connectHostReceiveOnly(
 export interface ConnectSpeakerPublisherOptions {
   livekitUrl: string;
   token: string;
+  /** Optional diagnostic flag (T3.2 Row 5): forces ICE relay-only (`TURN/TLS`) transport. */
+  forceRelay?: boolean;
   onConnectionStateChanged?: (state: HostConnectionState) => void;
   onDisconnected?: () => void;
 }
@@ -223,6 +228,7 @@ export async function connectSpeakerPublisher(
     options.onConnectionStateChanged?.("connecting");
     await room.connect(options.livekitUrl, options.token, {
       autoSubscribe: false,
+      ...(options.forceRelay ? { rtcConfig: { iceTransportPolicy: "relay" } } : {}),
     });
     await room.localParticipant.publishTrack(localTrack, {
       source: Track.Source.Microphone,

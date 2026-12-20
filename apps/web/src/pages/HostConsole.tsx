@@ -1,7 +1,7 @@
 import type { ActiveSpeaker, RoomSnapshot } from "@micrelay/contracts";
 import { QRCodeSVG } from "qrcode.react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 import { AudioMeter } from "../components/AudioMeter.js";
 import { defaultApiClient, type ApiClient } from "../lib/apiClient.js";
 import { EMPTY_HOST_TELEMETRY, type HostAudioTelemetry } from "../lib/audioConstraints.js";
@@ -100,6 +100,8 @@ export function HostConsole({
   createWakeLock = createScreenWakeLockController,
 }: HostConsoleProps) {
   const { roomId = "" } = useParams<{ roomId: string }>();
+  const [searchParams] = useSearchParams();
+  const forceRelay = searchParams.get("forceRelay") === "1";
 
   const [session] = useState<StoredHostSession | null>(() =>
     roomId ? resolveHostSession(roomId) : null
@@ -636,6 +638,7 @@ export function HostConsole({
       const connection = await connectHostAudio({
         livekitUrl: grant.livekitUrl,
         token: grant.token,
+        ...(forceRelay ? { forceRelay: true } : {}),
         onConnectionStateChanged: (nextState) => {
           if (mountedRef.current) {
             setAudioStatus(nextState);

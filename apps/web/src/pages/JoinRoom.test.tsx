@@ -848,4 +848,115 @@ describe("JoinRoom mobile attendee view (T1.9)", () => {
       expect(screen.getByRole("button", { name: /Raise Hand to Speak/i })).toBeTruthy();
     });
   });
+
+  it("supports ?forceRelay=1&diag=1 without breaking #t= hash stripping, passes forceRelay to LiveKit, and clears ICE polling on mute/end (T3.2)", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/join/K7M4P9?forceRelay=1&diag=1#t=relay-invite-tok"
+    );
+
+    const api = createMockApiClient();
+    const mockSpeaker = createMockSpeakerRoom();
+    const getIceDiagnostics = vi.fn().mockResolvedValue({
+      localCandidateType: "relay" as const,
+      remoteCandidateType: "host" as const,
+      protocol: "tcp",
+      currentRoundTripTimeMs: 95,
+    });
+    mockSpeaker.room.getIceDiagnostics = getIceDiagnostics;
+
+    const connectSpeakerAudio = vi
+      .fn<(options: ConnectSpeakerPublisherOptions) => Promise<SpeakerRoomConnection>>()
+      .mockResolvedValue(mockSpeaker.room);
+
+    let capturedSocketCbs: ControlSocketCallbacks | null = null;
+    const connectSocket = vi.fn(
+      (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
+        capturedSocketCbs = cbs;
+        cbs.onStatusChange?.("connected");
+        return {
+          requestSnapshot: vi.fn(),
+          emitCut: vi.fn(),
+          emitHostLevel: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      }
+    );
+
+    render(
+      <MemoryRouter initialEntries={["/join/K7M4P9?forceRelay=1&diag=1"]}>
+        <Routes>
+          <Route
+            path="/join/:code"
+            element={
+              <JoinRoom
+                apiClient={api}
+                connectSpeakerAudio={connectSpeakerAudio}
+                connectSocket={connectSocket}
+              />
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    // #t= stripped cleanly while ?forceRelay=1&diag=1 preserved
+    expect(window.location.hash).toBe("");
+    expect(window.location.search).toBe("?forceRelay=1&diag=1");
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Join Room/i })).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByLabelText(/Display Name/i), { target: { value: "Zainab" } });
+    fireEvent.click(screen.getByRole("button", { name: /Join Room/i }));
+
+    await waitFor(() => {
+      expect(api.joinRoom).toHaveBeenCalledWith(ROOM_ID, {
+        inviteToken: "relay-invite-tok",
+        publicCode: "K7M4P9",
+        displayName: "Zainab",
+      });
+      expect(capturedSocketCbs).not.toBeNull();
+    });
+
+    act(() => {
+      capturedSocketCbs!.onSpeakerGrantPrivate?.({
+        sessionId: SESSION_ID,
+        participantId: PARTICIPANT_ID,
+        armDeadlineAt: "2026-12-20T10:03:00.000Z",
+        maxSlotSeconds: 60,
+        livekitToken: "lk-speaker-jwt",
+        livekitUrl: "wss://mock.livekit.cloud",
+        tokenExpiresAt: "2026-12-20T10:05:00.000Z",
+        roomStateVersion: 4,
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^ENABLE MIC$/i }));
+
+    await waitFor(() => {
+      expect(connectSpeakerAudio).toHaveBeenCalledWith(
+        expect.objectContaining({ forceRelay: true })
+      );
+      const pill = screen.getByTestId("attendee-ice-pill");
+      expect(pill.textContent).toContain("ICE: relay (TCP)");
+      expect(pill.textContent).toContain("TURN/TLS Relay Only");
+    });
+
+    // Host mutes speaker -> diagnostic pill clears immediately
+    act(() => {
+      capturedSocketCbs!.onSpeakerEnded?.({
+        sessionId: SESSION_ID,
+        participantId: PARTICIPANT_ID,
+        endReason: "HOST_CUT",
+        roomStateVersion: 5,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("attendee-ice-pill")).toBeNull();
+    });
+  });
 });

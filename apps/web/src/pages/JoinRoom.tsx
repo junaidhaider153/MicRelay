@@ -5,9 +5,10 @@ import {
   type SessionEndReason,
 } from "@micrelay/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useParams } from "react-router";
+import { useParams, useSearchParams } from "react-router";
 import { HoldToTalkButton } from "../components/HoldToTalkButton.js";
 import { ApiClientError, defaultApiClient, type ApiClient } from "../lib/apiClient.js";
+import type { IceDiagnostics } from "../lib/audioConstraints.js";
 import {
   connectSpeakerPublisher,
   type ConnectSpeakerPublisherOptions,
@@ -116,9 +117,13 @@ export function JoinRoom({
   connectSocket = connectControlSocket,
 }: JoinRoomProps) {
   const { code = "" } = useParams<{ code: string }>();
+  const [searchParams] = useSearchParams();
   const normalizedCode = code.trim().toUpperCase();
+  const forceRelay = searchParams.get("forceRelay") === "1";
+  const diagEnabled = forceRelay || searchParams.get("diag") === "1";
 
-  // Consume `#t=<inviteToken>` once on mount and strip the fragment from the URL immediately.
+  // Consume `#t=<inviteToken>` once on mount and strip the fragment from the URL immediately
+  // (preserving any `?forceRelay=1` / `?diag=1` query params cleanly).
   const inviteTokenRef = useRef<string | null>(consumeInviteTokenFromHash());
 
   const [roomInfo, setRoomInfo] = useState<RoomLookupResponse | null>(null);
@@ -145,6 +150,7 @@ export function JoinRoom({
   const [isTransmitting, setIsTransmitting] = useState(false);
   const [micDeniedOpen, setMicDeniedOpen] = useState(false);
   const [finishing, setFinishing] = useState(false);
+  const [iceDiag, setIceDiag] = useState<IceDiagnostics | null>(null);
 
   // Notices & clock
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -218,6 +224,7 @@ export function JoinRoom({
       setTurnPhase("IDLE");
       setIsTransmitting(false);
       setMicDeniedOpen(false);
+      setIceDiag(null);
     }
 
     const room = speakerRoomRef.current;
@@ -263,6 +270,39 @@ export function JoinRoom({
     const id = window.setInterval(() => setNowMs(Date.now()), 500);
     return () => window.clearInterval(id);
   }, [isMyActiveTurn]);
+
+  // Optional diagnostic ICE candidate polling when `?diag=1` or `?forceRelay=1` is active (T3.2).
+  // Strictly guarded with a cancellation flag and cleared immediately on mute/cut, disconnect, or unmount.
+  useEffect(() => {
+    if (!diagEnabled || turnPhase !== "ARMED") {
+      setIceDiag(null);
+      return;
+    }
+
+    let cancelled = false;
+    const poll = async () => {
+      const room = speakerRoomRef.current;
+      if (!room) return;
+      try {
+        const reading = await room.getIceDiagnostics();
+        if (!cancelled && mountedRef.current) {
+          setIceDiag(reading);
+        }
+      } catch {
+        // Ignore transient stats errors.
+      }
+    };
+
+    void poll();
+    const intervalId = window.setInterval(() => {
+      void poll();
+    }, 2000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [diagEnabled, turnPhase]);
 
   // Step 0: Lookup room by publicCode & attempt stored participant session restore.
   useEffect(() => {
@@ -673,6 +713,7 @@ export function JoinRoom({
       const connection = await connectSpeakerAudio({
         livekitUrl: grant.livekitUrl,
         token: grant.livekitToken,
+        ...(forceRelay ? { forceRelay: true } : {}),
         onDisconnected: () => {
           if (grantGenerationRef.current !== myGeneration) {
             return;
@@ -681,6 +722,7 @@ export function JoinRoom({
           void releaseWakeLock();
           if (mountedRef.current) {
             setIsTransmitting(false);
+            setIceDiag(null);
             // If we still hold a grant (e.g., temporary drop before server cut), drop back to APPROVED_READY.
             if (activeGrantRef.current?.sessionId === mySessionId) {
               setTurnPhase("APPROVED_READY");
@@ -1114,6 +1156,26 @@ export function JoinRoom({
             isTransmitting={isTransmitting}
             onTransmitChange={handleTransmitChange}
           />
+
+          {diagEnabled && (
+            <div
+              data-testid="attendee-ice-pill"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/40 bg-indigo-950/40 px-3 py-2 font-mono text-[11px] text-indigo-200"
+            >
+              <span>
+                ICE: {iceDiag ? iceDiag.localCandidateType : "probing…"}
+                {iceDiag?.protocol ? ` (${iceDiag.protocol.toUpperCase()})` : ""}
+                {iceDiag?.currentRoundTripTimeMs !== null && iceDiag?.currentRoundTripTimeMs !== undefined
+                  ? ` · RTT ${iceDiag.currentRoundTripTimeMs}ms`
+                  : ""}
+              </span>
+              {forceRelay && (
+                <span className="rounded bg-indigo-500/30 px-1.5 py-0.5 text-[10px] font-bold uppercase text-indigo-100">
+                  TURN/TLS Relay Only
+                </span>
+              )}
+            </div>
+          )}
 
           <button
             type="button"
