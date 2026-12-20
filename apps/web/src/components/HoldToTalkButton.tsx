@@ -172,43 +172,82 @@ export function HoldToTalkButton({
     e.stopPropagation();
   };
 
-  return (
-    <button
-      ref={buttonRef}
-      type="button"
-      data-testid={testId}
-      disabled={disabled}
-      aria-pressed={isTransmitting}
-      onPointerDown={handlePointerDown}
-      onPointerUp={(e) => stopTransmit(e.pointerId)}
-      onPointerCancel={(e) => stopTransmit(e.pointerId)}
-      onLostPointerCapture={handleLostPointerCapture}
-      onTouchCancel={() => stopTransmit()}
-      onContextMenu={handleContextMenu}
-      style={{
-        touchAction: "none",
-        userSelect: "none",
-        WebkitUserSelect: "none",
-        WebkitTouchCallout: "none",
-      }}
-      className={`flex ${compact ? "min-h-14 px-4 py-3" : "min-h-28 px-5 py-5 sm:min-h-36 sm:px-6 sm:py-8"} w-full touch-none select-none flex-col items-center justify-center gap-1.5 rounded-2xl border-2 text-center font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-        isTransmitting
-          ? "border-emerald-300 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30"
-          : "border-slate-600 bg-slate-800 text-white hover:border-slate-500"
-      }`}
-    >
-      <span
-        className={`pointer-events-none select-none ${compact ? "text-sm" : "text-lg sm:text-xl"} tracking-wide`}
+  if (compact) {
+    return (
+      <button
+        ref={buttonRef}
+        type="button"
+        data-testid={testId}
+        disabled={disabled}
+        aria-pressed={isTransmitting}
+        onPointerDown={handlePointerDown}
+        onPointerUp={(e) => stopTransmit(e.pointerId)}
+        onPointerCancel={(e) => stopTransmit(e.pointerId)}
+        onLostPointerCapture={handleLostPointerCapture}
+        onTouchCancel={() => stopTransmit()}
+        onContextMenu={handleContextMenu}
+        style={{
+          touchAction: "none",
+          userSelect: "none",
+          WebkitUserSelect: "none",
+          WebkitTouchCallout: "none",
+        }}
+        className={`mr-btn flex min-h-14 w-full touch-none select-none flex-col items-center justify-center gap-0.5 px-5 py-3 text-center ${
+          isTransmitting ? "mr-btn-navy" : "mr-btn-coral"
+        }`}
       >
-        {isTransmitting ? transmittingLabel : idleLabel}
-      </span>
+        <span className="mr-display pointer-events-none select-none text-lg tracking-wide">
+          {isTransmitting ? transmittingLabel : idleLabel}
+        </span>
+        <span
+          className={`pointer-events-none select-none text-xs font-semibold ${
+            isTransmitting ? "text-[#FFF8F0]/90" : "text-[#161A2E]/85"
+          }`}
+        >
+          {isTransmitting ? transmittingHint : idleHint}
+        </span>
+      </button>
+    );
+  }
+
+  return (
+    <div className="flex flex-col items-center gap-3">
+      <button
+        ref={buttonRef}
+        type="button"
+        data-testid={testId}
+        disabled={disabled}
+        aria-pressed={isTransmitting}
+        onPointerDown={handlePointerDown}
+        onPointerUp={(e) => stopTransmit(e.pointerId)}
+        onPointerCancel={(e) => stopTransmit(e.pointerId)}
+        onLostPointerCapture={handleLostPointerCapture}
+        onTouchCancel={() => stopTransmit()}
+        onContextMenu={handleContextMenu}
+        style={{
+          touchAction: "none",
+          userSelect: "none",
+          WebkitUserSelect: "none",
+          WebkitTouchCallout: "none",
+        }}
+        className={`mr-big-circle flex h-40 w-40 touch-none select-none flex-col items-center justify-center gap-1.5 px-4 text-center sm:h-44 sm:w-44 ${
+          isTransmitting ? "!bg-[#1E2A5E] !text-[#FFF8F0]" : "!bg-[#FF8066] !text-[#161A2E]"
+        }`}
+      >
+        <span className="pointer-events-none select-none text-3xl leading-none" aria-hidden="true">
+          🎤
+        </span>
+        <span className="mr-display pointer-events-none select-none text-xl leading-tight tracking-wide">
+          {isTransmitting ? transmittingLabel : idleLabel}
+        </span>
+      </button>
       <span
-        className={`pointer-events-none select-none text-xs ${
-          isTransmitting ? "text-slate-900" : "text-slate-300"
+        className={`pointer-events-none select-none text-center text-xs font-semibold ${
+          isTransmitting ? "text-[#161A2E]" : "text-[#FFF8F0]/90"
         }`}
       >
         {isTransmitting ? transmittingHint : idleHint}
       </span>
-    </button>
+    </div>
   );
 }

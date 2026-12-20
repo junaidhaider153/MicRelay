@@ -6,6 +6,7 @@ import {
 } from "@micrelay/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
+import { BrandBar } from "../components/BrandBar.js";
 import { HoldToTalkButton } from "../components/HoldToTalkButton.js";
 import { ApiClientError, defaultApiClient, type ApiClient } from "../lib/apiClient.js";
 import type { IceDiagnostics } from "../lib/audioConstraints.js";
@@ -1087,141 +1088,151 @@ export function JoinRoom({
 
   if (loadingRoom) {
     return (
-      <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center gap-4 overflow-x-clip px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))]">
-        <p className="text-center text-sm text-slate-300">Loading room {normalizedCode}…</p>
-      </main>
+      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#FFF8F0] text-[#161A2E]">
+        <BrandBar />
+        <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-4 px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))]">
+          <section className="mr-card p-6 text-center">
+            <p className="text-sm font-bold text-[#4A5070]">Loading room {normalizedCode}…</p>
+          </section>
+        </main>
+      </div>
     );
   }
 
   if (!roomInfo) {
     return (
-      <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center gap-4 overflow-x-clip px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))]">
-        <h1 className="text-2xl font-bold text-white">Room Not Found</h1>
-        <p className="text-sm text-slate-300">
-          {errorMessage ?? `Could not find room code ${normalizedCode}.`}
-        </p>
-      </main>
+      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#FFF8F0] text-[#161A2E]">
+        <BrandBar linkHome />
+        <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-4 px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))]">
+          <section className="mr-card-peach flex flex-col gap-2 p-6">
+            <h1 className="mr-display text-3xl text-[#161A2E]">Room Not Found</h1>
+            <p className="text-sm font-semibold text-[#4A5070]">
+              {errorMessage ?? `Could not find room code ${normalizedCode}.`}
+            </p>
+          </section>
+        </main>
+      </div>
     );
   }
 
   // Terminal Room Ended screen (no rejoin, no reconnect)
   if (isEnded) {
     return (
-      <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center gap-4 overflow-x-clip px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))] text-center">
-        <span
-          data-testid="connection-pill"
-          className="mx-auto rounded-full bg-slate-700 px-3 py-1 text-xs font-bold text-slate-200"
-        >
-          Ended
-        </span>
-        <h1 className="text-2xl font-bold text-white" dir="auto">
-          {snapshot?.title ?? roomInfo.title}
-        </h1>
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/90 p-6">
-          <h2 className="text-lg font-bold text-white">This room has ended</h2>
-          <p className="mt-1 text-sm text-slate-400">
-            The host has closed this session. All microphone and room connections have been shut
-            down.
-          </p>
-        </section>
-      </main>
+      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#FFF8F0] text-[#161A2E]">
+        <BrandBar>
+          <span data-testid="connection-pill" className="mr-pill mr-pill-navy">
+            Ended
+          </span>
+        </BrandBar>
+        <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-4 px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))] text-center">
+          <h1 className="mr-display text-3xl text-[#161A2E]" dir="auto">
+            {snapshot?.title ?? roomInfo.title}
+          </h1>
+          <section className="mr-card-peach p-6">
+            <h2 className="mr-display text-2xl text-[#161A2E]">This room has ended</h2>
+            <p className="mt-2 text-sm font-semibold text-[#4A5070]">
+              The host has closed this session. All microphone and room connections have been shut
+              down.
+            </p>
+          </section>
+        </main>
+      </div>
     );
   }
 
   // Step 1 — Join Card (no participant token yet)
   if (!participant) {
     return (
-      <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center gap-4 overflow-x-clip px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))] sm:gap-5 sm:px-5 sm:py-8">
-        <header className="flex flex-col gap-1">
-          <span className="font-mono text-xs uppercase tracking-widest text-emerald-400">
-            Room {roomInfo.publicCode}
-          </span>
-          <h1 className="text-2xl font-bold text-white" dir="auto">
-            {roomInfo.title}
-          </h1>
-          <p className="text-xs text-slate-400">
-            No account needed. Your microphone stays off until the host approves your turn and you
-            allow browser microphone access.
-          </p>
-        </header>
+      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#FFF8F0] text-[#161A2E]">
+        <BrandBar>
+          <span className="mr-pill mr-pill-cream font-mono">Room {roomInfo.publicCode}</span>
+        </BrandBar>
+        <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-4 px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))] sm:gap-5 sm:px-5 sm:py-8">
+          <header className="flex flex-col gap-1.5">
+            <h1 className="mr-display text-3xl text-[#161A2E] sm:text-4xl" dir="auto">
+              {roomInfo.title}
+            </h1>
+            <p className="text-xs font-semibold text-[#4A5070]">
+              No account needed. Your microphone stays off until the host approves your turn and you
+              allow browser microphone access.
+            </p>
+          </header>
 
-        {noticeMessage && (
-          <div
-            role="status"
-            className="rounded-xl border border-amber-500/40 bg-amber-950/60 px-4 py-3 text-sm text-amber-100"
-          >
-            {noticeMessage}
-          </div>
-        )}
-
-        {errorMessage && (
-          <div
-            role="alert"
-            className="rounded-xl border border-red-500/40 bg-red-950/70 px-4 py-3 text-sm text-red-200"
-          >
-            {errorMessage}
-          </div>
-        )}
-
-        {roomInfo.status === "ENDED" ? (
-          <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-5 text-sm text-slate-300">
-            This room has ended.
-          </div>
-        ) : (
-          <form
-            onSubmit={(e) => void handleJoinSubmit(e)}
-            className="flex flex-col gap-4 rounded-2xl border border-slate-800 bg-slate-900/90 p-5"
-          >
-            {roomInfo.locked && (
-              <div className="rounded-lg border border-amber-500/40 bg-amber-950/50 px-3 py-2 text-xs text-amber-200">
-                This room is currently locked by the host.
-              </div>
-            )}
-
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="attendee-name" className="text-xs font-medium text-slate-300">
-                Display Name
-              </label>
-              <input
-                id="attendee-name"
-                type="text"
-                required
-                dir="auto"
-                minLength={1}
-                maxLength={LIMITS.displayNameMax}
-                placeholder="e.g. Ayesha / طارق"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                className="min-h-12 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-base text-white"
-              />
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="attendee-seat" className="text-xs font-medium text-slate-300">
-                Seat / Row (optional)
-              </label>
-              <input
-                id="attendee-seat"
-                type="text"
-                dir="auto"
-                maxLength={LIMITS.seatLabelMax}
-                placeholder="e.g. Row 4"
-                value={seatLabel}
-                onChange={(e) => setSeatLabel(e.target.value)}
-                className="min-h-12 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-base text-white"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={joining || roomInfo.locked || displayName.trim().length === 0}
-              className="min-h-14 w-full rounded-xl bg-emerald-500 px-5 py-3 text-base font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
+          {noticeMessage && (
+            <div
+              role="status"
+              className="rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FBE4D2] px-4 py-3 text-sm font-bold text-[#161A2E] shadow-[4px_4px_0_#161A2E]"
             >
-              {joining ? "Joining Room…" : "Join Room"}
-            </button>
-          </form>
-        )}
-      </main>
+              {noticeMessage}
+            </div>
+          )}
+
+          {errorMessage && (
+            <div
+              role="alert"
+              className="rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FF8066] px-4 py-3 text-sm font-bold text-[#161A2E] shadow-[4px_4px_0_#161A2E]"
+            >
+              {errorMessage}
+            </div>
+          )}
+
+          {roomInfo.status === "ENDED" ? (
+            <div className="mr-card-peach p-5 text-sm font-bold text-[#161A2E]">
+              This room has ended.
+            </div>
+          ) : (
+            <form onSubmit={(e) => void handleJoinSubmit(e)} className="mr-card flex flex-col gap-4 p-5">
+              {roomInfo.locked && (
+                <div className="rounded-xl border-2 border-[#161A2E] bg-[#FBE4D2] px-3 py-2 text-xs font-bold text-[#161A2E]">
+                  This room is currently locked by the host.
+                </div>
+              )}
+
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="attendee-name" className="text-xs font-extrabold text-[#161A2E]">
+                  Display Name
+                </label>
+                <input
+                  id="attendee-name"
+                  type="text"
+                  required
+                  dir="auto"
+                  minLength={1}
+                  maxLength={LIMITS.displayNameMax}
+                  placeholder="e.g. Ayesha / طارق"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  className="mr-input min-h-12 text-base"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="attendee-seat" className="text-xs font-extrabold text-[#161A2E]">
+                  Seat / Row (optional)
+                </label>
+                <input
+                  id="attendee-seat"
+                  type="text"
+                  dir="auto"
+                  maxLength={LIMITS.seatLabelMax}
+                  placeholder="e.g. Row 4"
+                  value={seatLabel}
+                  onChange={(e) => setSeatLabel(e.target.value)}
+                  className="mr-input min-h-12 text-base"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={joining || roomInfo.locked || displayName.trim().length === 0}
+                className="mr-btn min-h-14 w-full px-5 py-3 text-base"
+              >
+                {joining ? "Joining Room…" : "Join Room"}
+              </button>
+            </form>
+          )}
+        </main>
+      </div>
     );
   }
 
@@ -1232,408 +1243,437 @@ export function JoinRoom({
       : null;
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-3 overflow-x-clip px-3.5 py-3.5 pb-[max(2rem,env(safe-area-inset-bottom))] sm:gap-4 sm:px-4 sm:py-5">
-      {/* Header & Connection State Pill */}
-      <header className="flex items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/90 px-3.5 py-2.5 sm:px-4 sm:py-3">
-        <div className="min-w-0">
-          <h1 className="truncate text-base font-bold text-white" dir="auto">
-            {snapshot?.title ?? roomInfo.title}
-          </h1>
-          <p className="truncate text-xs text-slate-400" dir="auto">
-            Joined as <strong className="text-slate-200">{participant.displayName}</strong>
-          </p>
-        </div>
+    <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#FFF8F0] text-[#161A2E]">
+      <BrandBar>
         <span
           data-testid="connection-pill"
-          className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold ${
+          className={`mr-pill shrink-0 ${
             statePill === "Speaking"
-              ? "bg-red-600 text-white"
+              ? "mr-pill-coral"
               : statePill === "Approved"
-                ? "bg-emerald-500 text-slate-950"
+                ? "mr-pill-navy"
                 : statePill === "Connected" || statePill === "Waiting"
-                  ? "bg-emerald-500/20 text-emerald-300"
-                  : "bg-amber-500/20 text-amber-200"
+                  ? "mr-pill-cream"
+                  : "mr-pill-blue"
           }`}
         >
+          {(statePill === "Connected" || statePill === "Speaking") && (
+            <i className="mr-dot" aria-hidden="true" />
+          )}
           {statePill}
         </span>
-      </header>
+      </BrandBar>
 
-      {noticeMessage && (
-        <div
-          role="status"
-          className="rounded-xl border border-emerald-500/40 bg-emerald-950/60 px-4 py-3 text-sm text-emerald-100"
-        >
-          {noticeMessage}
-        </div>
-      )}
-
-      {errorMessage && (
-        <div
-          role="alert"
-          className="rounded-xl border border-red-500/40 bg-red-950/70 px-4 py-3 text-sm text-red-200"
-        >
-          {errorMessage}
-        </div>
-      )}
-
-      {/* Subtle Host Talkback Indicator & 1-Tap Autoplay Unlock Fallback */}
-      {!isEnded && hostSpeaking && (
-        <div
-          data-testid="host-speaking-indicator"
-          role="status"
-          className="flex items-center justify-between gap-2 rounded-xl border border-sky-500/50 bg-sky-950/60 px-4 py-2.5 text-sm font-semibold text-sky-100"
-        >
-          <span className="inline-flex items-center gap-2">
-            <span className="h-2.5 w-2.5 rounded-full bg-sky-400 motion-safe:animate-pulse" />
-            Host is speaking
+      <main className="mx-auto flex w-full max-w-md flex-1 flex-col gap-3.5 px-3.5 py-4 pb-[max(2rem,env(safe-area-inset-bottom))] sm:gap-4 sm:px-4 sm:py-5">
+        {/* Room & Identity Card */}
+        <header className="flex items-center justify-between gap-3 rounded-[20px] border-[2.5px] border-[#161A2E] bg-white px-4 py-2.5 shadow-[4px_4px_0_#161A2E]">
+          <div className="min-w-0">
+            <h1 className="mr-display truncate text-xl text-[#161A2E]" dir="auto">
+              {snapshot?.title ?? roomInfo.title}
+            </h1>
+            <p className="truncate text-xs font-semibold text-[#4A5070]" dir="auto">
+              Joined as <strong className="text-[#161A2E]">{participant.displayName}</strong>
+            </p>
+          </div>
+          <span className="mr-pill mr-pill-cream shrink-0 font-mono text-[11px]">
+            {roomInfo.publicCode}
           </span>
-        </div>
-      )}
+        </header>
 
-      {!isEnded && audioPlaybackBlocked && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-500/50 bg-amber-950/60 px-3.5 py-2.5 text-xs text-amber-100">
-          <span>Browser blocked audio autoplay for host reply.</span>
-          <button
-            type="button"
-            data-testid="unlock-host-audio"
-            onClick={() => void handleUnlockHostAudio()}
-            className="w-full shrink-0 rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-amber-300 sm:w-auto sm:py-1.5"
+        {noticeMessage && (
+          <div
+            role="status"
+            className="rounded-2xl border-[2.5px] border-[#161A2E] bg-[#A9C9E8] px-4 py-3 text-sm font-bold text-[#161A2E] shadow-[4px_4px_0_#161A2E]"
           >
-            Tap to Hear Host
-          </button>
-        </div>
-      )}
-
-      {/* Room Ended State */}
-      {isEnded ? (
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/90 p-6 text-center">
-          <h2 className="text-lg font-bold text-white">Room Ended</h2>
-          <p className="mt-1 text-sm text-slate-400">
-            This session has ended. Thank you for participating.
-          </p>
-        </section>
-      ) : isReloadedActiveSpeaker ? (
-        /* Stranded-Turn Recovery Card after page reload while activeSpeaker */
-        <section className="flex flex-col gap-4 rounded-2xl border border-amber-500/50 bg-amber-950/40 p-5">
-          <div>
-            <div className="text-xs font-bold uppercase tracking-wider text-amber-300">
-              Page Reloaded Mid-Turn
-            </div>
-            <h2 className="mt-1 text-lg font-bold text-white">
-              Your microphone connection was cleared on reload
-            </h2>
-            <p className="mt-1 text-sm text-amber-100">
-              For security, browser microphone tokens are not saved across refreshes. Tap{" "}
-              <strong>Finish</strong> to release the floor cleanly, or ask the host to re-approve
-              your turn.
-            </p>
+            {noticeMessage}
           </div>
-          <button
-            type="button"
-            disabled={finishing}
-            onClick={() => void handleFinishSpeaking()}
-            className="min-h-14 w-full rounded-xl bg-amber-400 px-5 py-3 text-base font-bold text-slate-950 hover:bg-amber-300 disabled:opacity-50"
+        )}
+
+        {errorMessage && (
+          <div
+            role="alert"
+            className="rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FF8066] px-4 py-3 text-sm font-bold text-[#161A2E] shadow-[4px_4px_0_#161A2E]"
           >
-            {finishing ? "Finishing Turn…" : "Finish Turn"}
-          </button>
-        </section>
-      ) : turnPhase === "APPROVED_READY" || turnPhase === "ARMING" ? (
-        /* Step 3a — Approved: Enable Mic Gesture */
-        <section className="flex flex-col gap-3 rounded-2xl border-2 border-emerald-400 bg-emerald-950/40 p-4 sm:gap-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="rounded-full bg-emerald-500 px-2.5 py-0.5 text-xs font-bold uppercase text-slate-950">
-              Host approved your turn
-            </span>
-            <span className="font-mono text-sm font-semibold text-emerald-200">
-              {formatCountdown(activeGrant?.armDeadlineAt ?? null, nowMs)}
+            {errorMessage}
+          </div>
+        )}
+
+        {/* Subtle Host Talkback Indicator & 1-Tap Autoplay Unlock Fallback */}
+        {!isEnded && hostSpeaking && (
+          <div
+            data-testid="host-speaking-indicator"
+            role="status"
+            className="flex items-center justify-between gap-2 rounded-2xl border-[2.5px] border-[#161A2E] bg-[#6FA8FF] px-4 py-2.5 text-sm font-extrabold text-[#161A2E] shadow-[4px_4px_0_#161A2E]"
+          >
+            <span className="inline-flex items-center gap-2">
+              <i className="mr-dot" aria-hidden="true" />
+              Host is speaking
             </span>
           </div>
+        )}
 
-          <div>
-            <h2 className="text-lg font-bold text-white sm:text-xl">Allow browser microphone access</h2>
-            <p className="mt-1 text-xs text-slate-200 sm:text-sm">
-              Tap <strong>ENABLE MIC</strong> below to connect muted. You will only transmit audio
-              while holding the talk button.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            disabled={turnPhase === "ARMING"}
-            onClick={() => void handleEnableMic()}
-            className="min-h-14 w-full rounded-2xl bg-emerald-400 px-5 py-3.5 text-base font-extrabold tracking-wide text-slate-950 shadow-lg shadow-emerald-500/30 hover:bg-emerald-300 disabled:opacity-50 sm:min-h-16 sm:px-6 sm:py-4 sm:text-lg"
-          >
-            {turnPhase === "ARMING" ? "CONNECTING MIC…" : "ENABLE MIC"}
-          </button>
-
-          <button
-            type="button"
-            disabled={finishing}
-            onClick={() => void handleFinishSpeaking()}
-            className="min-h-12 w-full rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
-          >
-            Cancel Turn
-          </button>
-        </section>
-      ) : turnPhase === "ARMED" ? (
-        /* Step 3b — Armed: Hold-to-Talk (PTT) */
-        <section className="flex flex-col gap-3 rounded-2xl border-2 border-emerald-400/80 bg-slate-900/95 p-4 sm:gap-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span
-              className={`rounded-full px-3 py-1 text-xs font-bold uppercase ${
-                isTransmitting
-                  ? "bg-red-600 text-white motion-safe:animate-pulse"
-                  : "bg-emerald-500/20 text-emerald-300"
-              }`}
+        {!isEnded && audioPlaybackBlocked && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FBE4D2] px-3.5 py-2.5 text-xs font-bold text-[#161A2E] shadow-[4px_4px_0_#161A2E]">
+            <span>Browser blocked audio autoplay for host reply.</span>
+            <button
+              type="button"
+              data-testid="unlock-host-audio"
+              onClick={() => void handleUnlockHostAudio()}
+              className="mr-btn mr-btn-coral mr-btn-sm w-full shrink-0 px-3.5 py-2 text-xs sm:w-auto sm:py-1.5"
             >
-              {isTransmitting ? "ON AIR — SPEAKING" : "You Have the Mic!"}
-            </span>
-            <span className="font-mono text-sm text-slate-200" data-testid="turn-countdown">
-              {snapshot?.activeSpeaker?.slotDeadlineAt
-                ? formatCountdown(snapshot.activeSpeaker.slotDeadlineAt, nowMs)
-                : activeGrant
-                  ? `${activeGrant.maxSlotSeconds}s max`
-                  : ""}
-            </span>
+              Tap to Hear Host
+            </button>
           </div>
+        )}
 
-          <p className="text-center text-sm font-medium text-emerald-200">
-            {isTransmitting ? "Live — speak clearly now" : "Mic ready — hold to talk"}
-          </p>
-          <p className="text-center text-xs text-slate-400">
-            Hold phone ~3 inches from your mouth. Keep away from speakers.
-          </p>
-
-          <HoldToTalkButton
-            disabled={finishing}
-            isTransmitting={isTransmitting}
-            onTransmitChange={handleTransmitChange}
-          />
-
-          {diagEnabled && (
-            <div
-              data-testid="attendee-ice-pill"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/40 bg-indigo-950/40 px-3 py-2 font-mono text-[11px] text-indigo-200"
-            >
-              <span>
-                ICE: {iceDiag ? iceDiag.localCandidateType : "probing…"}
-                {iceDiag?.protocol ? ` (${iceDiag.protocol.toUpperCase()})` : ""}
-                {iceDiag?.currentRoundTripTimeMs !== null && iceDiag?.currentRoundTripTimeMs !== undefined
-                  ? ` · RTT ${iceDiag.currentRoundTripTimeMs}ms`
-                  : ""}
-              </span>
-              {forceRelay && (
-                <span className="rounded bg-indigo-500/30 px-1.5 py-0.5 text-[10px] font-bold uppercase text-indigo-100">
-                  TURN/TLS Relay Only
-                </span>
-              )}
-            </div>
-          )}
-
-          <button
-            type="button"
-            disabled={finishing}
-            onClick={() => void handleFinishSpeaking()}
-            className="min-h-12 w-full rounded-xl border border-slate-700 bg-slate-800 px-5 py-2.5 text-base font-semibold text-white hover:bg-slate-700 disabled:opacity-50 sm:min-h-14 sm:py-3"
-          >
-            {finishing ? "Finishing…" : "Finish"}
-          </button>
-        </section>
-      ) : (
-        /* Step 2 — Waiting Room (Control Plane Only) */
-        <>
-          {otherActiveSpeaker && (
-            <section className="flex items-center justify-between gap-3 rounded-xl border border-red-500/40 bg-red-950/30 px-4 py-3 text-sm">
-              <span className="rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-bold uppercase text-white">
-                ON AIR
-              </span>
-              <span className="min-w-0 flex-1 truncate font-semibold text-white" dir="auto">
-                {otherActiveSpeaker.displayName}
-                {otherActiveSpeaker.seatLabel ? ` • ${otherActiveSpeaker.seatLabel}` : ""}
-              </span>
-            </section>
-          )}
-
-          {/* Primary Voice Queue Action */}
-          <section className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
-            {myVoiceRequest ? (
-              <>
-                <div className="text-center">
-                  <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-                    Hand Raised
-                  </div>
-                  <div className="mt-1 text-2xl font-bold text-white" data-testid="queue-rank">
-                    {myVoiceRank > 0 ? `In Queue — Position #${myVoiceRank}` : "In Queue"}
-                  </div>
-                  <p className="mt-1 text-xs text-slate-400">
-                    Keep this tab open while waiting in the queue.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={cancellingId === myVoiceRequest.id}
-                  onClick={() => void handleCancelRequest(myVoiceRequest.id)}
-                  className="min-h-14 w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-3 text-sm font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
-                >
-                  {cancellingId === myVoiceRequest.id ? "Cancelling…" : "Cancel Request"}
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  disabled={submittingVoice || Boolean(snapshot?.locked)}
-                  onClick={() => void handleRaiseHand()}
-                  className="min-h-16 w-full rounded-2xl bg-emerald-500 px-5 py-4 text-lg font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
-                >
-                  {submittingVoice ? "Raising Hand…" : "Raise Hand to Speak"}
-                </button>
-                <p className="text-center text-xs text-slate-400">
-                  {snapshot?.locked
-                    ? "Room is currently locked by the host."
-                    : "Keep this tab open while waiting in the queue."}
-                </p>
-              </>
-            )}
+        {/* Room Ended State */}
+        {isEnded ? (
+          <section className="mr-card-peach p-6 text-center">
+            <h2 className="mr-display text-2xl text-[#161A2E]">Room Ended</h2>
+            <p className="mt-1 text-sm font-semibold text-[#4A5070]">
+              This session has ended. Thank you for participating.
+            </p>
           </section>
-
-          {/* Opt-In Remote Host Audio (Hybrid / Remote Mode — OFF by default in auditoriums) */}
-          <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 px-4 py-3">
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-slate-200">
-                Remote Host Audio (Hybrid)
-              </div>
-              <p className="text-[11px] text-slate-400">
-                {remoteListenEnabled
-                  ? "Connected — you will hear the host when they reply."
-                  : "Off by default for in-person PA rooms."}
+        ) : isReloadedActiveSpeaker ? (
+          /* Stranded-Turn Recovery Card after page reload while activeSpeaker */
+          <section className="mr-card-peach flex flex-col gap-4 p-5">
+            <div>
+              <span className="mr-pill mr-pill-coral text-[11px] uppercase">
+                Page Reloaded Mid-Turn
+              </span>
+              <h2 className="mr-display mt-2 text-2xl text-[#161A2E]">
+                Your microphone connection was cleared on reload
+              </h2>
+              <p className="mt-1 text-sm font-semibold text-[#161A2E]/85">
+                For security, browser microphone tokens are not saved across refreshes. Tap{" "}
+                <strong>Finish</strong> to release the floor cleanly, or ask the host to re-approve
+                your turn.
               </p>
             </div>
             <button
               type="button"
-              data-testid="toggle-remote-listen"
-              disabled={remoteListenConnecting}
-              onClick={() => void handleToggleRemoteListen()}
-              className={`min-h-11 w-full shrink-0 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors disabled:opacity-50 sm:w-auto ${
-                remoteListenEnabled
-                  ? "border-sky-400/60 bg-sky-500/20 text-sky-100 hover:bg-sky-500/30"
-                  : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
-              }`}
+              disabled={finishing}
+              onClick={() => void handleFinishSpeaking()}
+              className="mr-btn mr-btn-navy min-h-14 w-full px-5 py-3 text-base"
             >
-              {remoteListenConnecting
-                ? "Connecting…"
-                : remoteListenEnabled
-                  ? "Stop Listening"
-                  : "Listen to Host (Remote)"}
+              {finishing ? "Finishing Turn…" : "Finish Turn"}
             </button>
           </section>
+        ) : turnPhase === "APPROVED_READY" || turnPhase === "ARMING" ? (
+          /* Step 3a — Approved: Enable Mic Gesture */
+          <section className="mr-card-peach flex flex-col gap-3.5 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="mr-pill mr-pill-navy text-xs uppercase">
+                Host approved your turn
+              </span>
+              <span className="mr-pill mr-pill-cream font-mono text-xs">
+                {formatCountdown(activeGrant?.armDeadlineAt ?? null, nowMs)}
+              </span>
+            </div>
 
-          {/* Secondary Panel — Ask a Text Question */}
-          <section className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
-            <h2 className="text-base font-semibold text-white">Ask a Text Question</h2>
-            <form onSubmit={(e) => void handleSubmitText(e)} className="flex flex-col gap-3">
-              <textarea
-                aria-label="Ask a Text Question"
-                dir="auto"
-                rows={3}
-                maxLength={LIMITS.textQuestionMax}
-                placeholder="Type your question for the speaker…"
-                value={textQuestion}
-                onChange={(e) => setTextQuestion(e.target.value)}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-sm text-white"
-              />
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-xs text-slate-400">
-                  {textQuestion.length}/{LIMITS.textQuestionMax}
+            <div>
+              <h2 className="mr-display text-2xl text-[#161A2E] sm:text-3xl">
+                Allow browser microphone access
+              </h2>
+              <p className="mt-1.5 text-xs font-semibold text-[#161A2E]/80 sm:text-sm">
+                Tap <strong>ENABLE MIC</strong> below to connect muted. You will only transmit audio
+                while holding the talk button.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={turnPhase === "ARMING"}
+              onClick={() => void handleEnableMic()}
+              className="mr-btn mr-btn-navy min-h-14 w-full px-5 py-3.5 text-base tracking-wide sm:min-h-16 sm:px-6 sm:py-4 sm:text-lg"
+            >
+              {turnPhase === "ARMING" ? "CONNECTING MIC…" : "ENABLE MIC"}
+            </button>
+
+            <button
+              type="button"
+              disabled={finishing}
+              onClick={() => void handleFinishSpeaking()}
+              className="mr-btn mr-btn-cream min-h-12 w-full px-4 py-2.5 text-sm"
+            >
+              Cancel Turn
+            </button>
+          </section>
+        ) : turnPhase === "ARMED" ? (
+          /* Step 3b — Armed: Hold-to-Talk (PTT) */
+          <section
+            className={`${isTransmitting ? "mr-card-coral" : "mr-card-navy"} flex flex-col gap-4 p-5`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span
+                className={`mr-pill text-xs uppercase ${
+                  isTransmitting ? "mr-pill-navy" : "mr-pill-cream"
+                }`}
+              >
+                {isTransmitting && <i className="mr-dot !bg-[#FF8066]" aria-hidden="true" />}
+                {isTransmitting ? "ON AIR — SPEAKING" : "You Have the Mic!"}
+              </span>
+              <span
+                className="mr-pill mr-pill-cream font-mono text-xs"
+                data-testid="turn-countdown"
+              >
+                {snapshot?.activeSpeaker?.slotDeadlineAt
+                  ? formatCountdown(snapshot.activeSpeaker.slotDeadlineAt, nowMs)
+                  : activeGrant
+                    ? `${activeGrant.maxSlotSeconds}s max`
+                    : ""}
+              </span>
+            </div>
+
+            <div className="text-center">
+              <p
+                className={`text-sm font-extrabold ${
+                  isTransmitting ? "text-[#161A2E]" : "text-[#FFF8F0]"
+                }`}
+              >
+                {isTransmitting ? "Live — speak clearly now" : "Mic ready — hold to talk"}
+              </p>
+              <p
+                className={`mt-0.5 text-xs font-semibold ${
+                  isTransmitting ? "text-[#161A2E]/80" : "text-[#A9C9E8]"
+                }`}
+              >
+                Hold phone ~3 inches from your mouth. Keep away from speakers.
+              </p>
+            </div>
+
+            <HoldToTalkButton
+              disabled={finishing}
+              isTransmitting={isTransmitting}
+              onTransmitChange={handleTransmitChange}
+            />
+
+            {diagEnabled && (
+              <div
+                data-testid="attendee-ice-pill"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-[#161A2E] bg-[#FFF8F0] px-3 py-2 font-mono text-[11px] font-bold text-[#161A2E]"
+              >
+                <span>
+                  ICE: {iceDiag ? iceDiag.localCandidateType : "probing…"}
+                  {iceDiag?.protocol ? ` (${iceDiag.protocol.toUpperCase()})` : ""}
+                  {iceDiag?.currentRoundTripTimeMs !== null &&
+                  iceDiag?.currentRoundTripTimeMs !== undefined
+                    ? ` · RTT ${iceDiag.currentRoundTripTimeMs}ms`
+                    : ""}
                 </span>
+                {forceRelay && (
+                  <span className="mr-pill mr-pill-blue px-2 py-0 text-[10px] uppercase">
+                    TURN/TLS Relay Only
+                  </span>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={finishing}
+              onClick={() => void handleFinishSpeaking()}
+              className="mr-btn mr-btn-cream min-h-12 w-full px-5 py-2.5 text-base sm:min-h-14 sm:py-3"
+            >
+              {finishing ? "Finishing…" : "Finish"}
+            </button>
+          </section>
+        ) : (
+          /* Step 2 — Waiting Room (Control Plane Only) */
+          <>
+            {otherActiveSpeaker && (
+              <section className="flex items-center justify-between gap-3 rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FF8066] px-4 py-2.5 text-sm text-[#161A2E] shadow-[4px_4px_0_#161A2E]">
+                <span className="mr-pill mr-pill-navy text-[11px] uppercase">
+                  <i className="mr-dot !bg-[#FF8066]" aria-hidden="true" />
+                  ON AIR
+                </span>
+                <span className="min-w-0 flex-1 truncate font-extrabold" dir="auto">
+                  {otherActiveSpeaker.displayName}
+                  {otherActiveSpeaker.seatLabel ? ` • ${otherActiveSpeaker.seatLabel}` : ""}
+                </span>
+              </section>
+            )}
+
+            {/* Primary Voice Queue Action */}
+            {myVoiceRequest ? (
+              <section className="mr-card-blue flex flex-col items-center gap-3 p-6 text-center">
+                <span className="mr-pill mr-pill-cream text-xs uppercase">Hand Raised</span>
+                <div className="mr-queue-num" aria-hidden="true">
+                  #{myVoiceRank > 0 ? myVoiceRank : "…"}
+                </div>
+                <div className="text-lg font-extrabold text-[#161A2E]" data-testid="queue-rank">
+                  {myVoiceRank > 0 ? `In Queue — Position #${myVoiceRank}` : "In Queue"}
+                </div>
+                <p className="text-xs font-semibold text-[#161A2E]/80">
+                  Keep this tab open while waiting in the queue.
+                </p>
                 <button
-                  type="submit"
-                  disabled={
-                    submittingText ||
-                    textQuestion.trim().length === 0 ||
-                    Boolean(snapshot?.locked)
-                  }
-                  className="min-h-12 rounded-xl bg-slate-100 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-white disabled:opacity-40"
+                  type="button"
+                  disabled={cancellingId === myVoiceRequest.id}
+                  onClick={() => void handleCancelRequest(myVoiceRequest.id)}
+                  className="mr-btn mr-btn-cream min-h-12 w-full px-4 py-2.5 text-sm"
                 >
-                  {submittingText ? "Sending…" : "Send Question"}
+                  {cancellingId === myVoiceRequest.id ? "Cancelling…" : "Cancel Request"}
+                </button>
+              </section>
+            ) : (
+              <section className="mr-card-peach flex flex-col items-center gap-4 p-6 text-center">
+                <button
+                  type="button"
+                  disabled={submittingVoice || Boolean(snapshot?.locked)}
+                  onClick={() => void handleRaiseHand()}
+                  className="mr-big-circle flex flex-col items-center justify-center gap-1 px-4 text-center"
+                >
+                  <span className="mr-bob-icon pointer-events-none text-3xl leading-none" aria-hidden="true">
+                    ✋
+                  </span>
+                  <span className="text-xl leading-tight tracking-wide">
+                    {submittingVoice ? "Raising Hand…" : "Raise Hand to Speak"}
+                  </span>
+                </button>
+                <p className="text-xs font-bold text-[#4A5070]">
+                  {snapshot?.locked
+                    ? "Room is currently locked by the host."
+                    : "Keep this tab open while waiting in the queue."}
+                </p>
+              </section>
+            )}
+
+            {/* Opt-In Remote Host Audio (Hybrid / Remote Mode — OFF by default in auditoriums) */}
+            <section className="mr-card flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-extrabold text-[#161A2E]">
+                  Remote Host Audio (Hybrid)
+                </div>
+                <p className="text-[11px] font-semibold text-[#4A5070]">
+                  {remoteListenEnabled
+                    ? "Connected — you will hear the host when they reply."
+                    : "Off by default for in-person PA rooms."}
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="toggle-remote-listen"
+                disabled={remoteListenConnecting}
+                onClick={() => void handleToggleRemoteListen()}
+                className={`mr-btn mr-btn-sm min-h-11 w-full shrink-0 px-3.5 py-2 text-xs sm:w-auto ${
+                  remoteListenEnabled ? "" : "mr-btn-cream"
+                }`}
+              >
+                {remoteListenConnecting
+                  ? "Connecting…"
+                  : remoteListenEnabled
+                    ? "Stop Listening"
+                    : "Listen to Host (Remote)"}
+              </button>
+            </section>
+
+            {/* Secondary Panel — Ask a Text Question */}
+            <section className="mr-card flex flex-col gap-3 p-5">
+              <h2 className="mr-display text-2xl text-[#161A2E]">Ask a Text Question</h2>
+              <form onSubmit={(e) => void handleSubmitText(e)} className="flex flex-col gap-3">
+                <textarea
+                  aria-label="Ask a Text Question"
+                  dir="auto"
+                  rows={3}
+                  maxLength={LIMITS.textQuestionMax}
+                  placeholder="Type your question for the speaker…"
+                  value={textQuestion}
+                  onChange={(e) => setTextQuestion(e.target.value)}
+                  className="mr-input text-sm"
+                />
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs font-bold text-[#4A5070]">
+                    {textQuestion.length}/{LIMITS.textQuestionMax}
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={
+                      submittingText ||
+                      textQuestion.trim().length === 0 ||
+                      Boolean(snapshot?.locked)
+                    }
+                    className="mr-btn mr-btn-navy min-h-12 px-5 py-2.5 text-sm"
+                  >
+                    {submittingText ? "Sending…" : "Send Question"}
+                  </button>
+                </div>
+              </form>
+
+              {myTextRequests.length > 0 && (
+                <ul className="mt-1 flex flex-col border-t-2 border-dashed border-[#E6CDB8] pt-2">
+                  {myTextRequests.map((q) => (
+                    <li
+                      key={q.id}
+                      className="mr-queue-row flex items-start justify-between gap-2 py-2.5 text-xs"
+                    >
+                      <p className="whitespace-pre-wrap font-semibold text-[#161A2E]" dir="auto">
+                        {q.textBody}
+                      </p>
+                      <button
+                        type="button"
+                        disabled={cancellingId === q.id}
+                        onClick={() => void handleCancelRequest(q.id)}
+                        className="mr-btn mr-btn-cream mr-btn-sm shrink-0 px-2.5 py-1 text-[11px]"
+                      >
+                        Withdraw
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </>
+        )}
+
+        {/* Mic-Denied Recovery Modal (NotAllowedError) */}
+        {micDeniedOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Microphone Permission Needed"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#161A2E]/75 p-5"
+          >
+            <div className="mr-card-peach flex w-full max-w-sm flex-col gap-4 p-5">
+              <h2 className="mr-display text-2xl text-[#161A2E]">Microphone Access Blocked</h2>
+              <p className="text-sm font-semibold text-[#161A2E]/85">
+                Your browser blocked microphone permission. The host approved your turn, but your
+                browser also needs permission to use your mic:
+              </p>
+              <ul className="list-disc space-y-1.5 pl-5 text-xs font-semibold text-[#161A2E]/85">
+                <li>
+                  <strong>iPhone (Safari):</strong> Tap the <strong>AA</strong> or lock icon in the
+                  address bar → <strong>Website Settings</strong> → <strong>Microphone</strong> →{" "}
+                  <strong>Allow</strong>.
+                </li>
+                <li>
+                  <strong>Android (Chrome):</strong> Tap the lock / tune icon beside the URL →{" "}
+                  <strong>Permissions</strong> → enable <strong>Microphone</strong>.
+                </li>
+              </ul>
+              <div className="flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void handleEnableMic()}
+                  className="mr-btn mr-btn-navy min-h-12 w-full px-4 py-2.5 text-sm"
+                >
+                  Try Enable Mic Again
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMicDeniedOpen(false);
+                    void handleFinishSpeaking();
+                  }}
+                  className="mr-btn mr-btn-cream min-h-12 w-full px-4 py-2.5 text-sm"
+                >
+                  Cancel Turn
                 </button>
               </div>
-            </form>
-
-            {myTextRequests.length > 0 && (
-              <ul className="mt-1 flex flex-col gap-2 border-t border-slate-800 pt-3">
-                {myTextRequests.map((q) => (
-                  <li
-                    key={q.id}
-                    className="flex items-start justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs"
-                  >
-                    <p className="whitespace-pre-wrap text-slate-200" dir="auto">
-                      {q.textBody}
-                    </p>
-                    <button
-                      type="button"
-                      disabled={cancellingId === q.id}
-                      onClick={() => void handleCancelRequest(q.id)}
-                      className="shrink-0 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-                    >
-                      Withdraw
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        </>
-      )}
-
-      {/* Mic-Denied Recovery Modal (NotAllowedError) */}
-      {micDeniedOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Microphone Permission Needed"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-5"
-        >
-          <div className="flex w-full max-w-sm flex-col gap-4 rounded-2xl border border-amber-500/50 bg-slate-900 p-5">
-            <h2 className="text-lg font-bold text-white">Microphone Access Blocked</h2>
-            <p className="text-sm text-slate-200">
-              Your browser blocked microphone permission. The host approved your turn, but your
-              browser also needs permission to use your mic:
-            </p>
-            <ul className="list-disc space-y-1.5 pl-5 text-xs text-slate-300">
-              <li>
-                <strong>iPhone (Safari):</strong> Tap the <strong>AA</strong> or lock icon in the
-                address bar → <strong>Website Settings</strong> → <strong>Microphone</strong> →{" "}
-                <strong>Allow</strong>.
-              </li>
-              <li>
-                <strong>Android (Chrome):</strong> Tap the lock / tune icon beside the URL →{" "}
-                <strong>Permissions</strong> → enable <strong>Microphone</strong>.
-              </li>
-            </ul>
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={() => void handleEnableMic()}
-                className="min-h-12 w-full rounded-xl bg-emerald-400 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-300"
-              >
-                Try Enable Mic Again
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMicDeniedOpen(false);
-                  void handleFinishSpeaking();
-                }}
-                className="min-h-12 w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm font-medium text-slate-200 hover:bg-slate-700"
-              >
-                Cancel Turn
-              </button>
             </div>
           </div>
-        </div>
-      )}
-    </main>
+        )}
+      </main>
+    </div>
   );
 }

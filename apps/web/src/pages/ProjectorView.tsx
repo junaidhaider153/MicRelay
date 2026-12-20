@@ -2,6 +2,7 @@ import type { RoomSnapshot } from "@micrelay/contracts";
 import { QRCodeSVG } from "qrcode.react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router";
+import { BrandBar } from "../components/BrandBar.js";
 import { ApiClientError, defaultApiClient, type ApiClient } from "../lib/apiClient.js";
 import { clearProjectorToken, resolveProjectorToken } from "../lib/session.js";
 import {
@@ -294,13 +295,18 @@ export function ProjectorView({
 
   if (!projectorToken && !roomEnded) {
     return (
-      <main className="flex h-dvh w-screen flex-col items-center justify-center gap-4 bg-slate-950 px-8 text-center text-white">
-        <h1 className="text-4xl font-bold">Projector Session Required</h1>
-        <p className="max-w-xl text-xl text-slate-300">
-          {errorMessage ??
-            "Open the Projector View from the Host Console using its shareable Projector Link (#pt=...)."}
-        </p>
-      </main>
+      <div className="flex h-dvh w-screen flex-col bg-[#FFF8F0] text-[#161A2E]">
+        <BrandBar />
+        <main className="flex flex-1 flex-col items-center justify-center gap-4 px-8 text-center">
+          <div className="mr-card max-w-2xl p-8">
+            <h1 className="mr-display text-4xl text-[#161A2E]">Projector Session Required</h1>
+            <p className="mt-3 text-lg font-semibold text-[#4A5070]">
+              {errorMessage ??
+                "Open the Projector View from the Host Console using its shareable Projector Link (#pt=...)."}
+            </p>
+          </div>
+        </main>
+      </div>
     );
   }
 
@@ -308,18 +314,21 @@ export function ProjectorView({
 
   if (isEnded) {
     return (
-      <main className="flex h-dvh w-screen flex-col items-center justify-center gap-6 bg-slate-950 px-10 text-center text-white">
-        <span
-          data-testid="projector-status"
-          className="rounded-full bg-slate-800 px-5 py-2 text-lg font-bold uppercase tracking-widest text-slate-200"
-        >
-          Ended
-        </span>
-        <h1 className="text-5xl font-extrabold tracking-tight" dir="auto">
-          {snapshot?.title ?? "MicRelay Session"}
-        </h1>
-        <p className="text-3xl font-semibold text-slate-300">This room has ended</p>
-      </main>
+      <div className="flex h-dvh w-screen flex-col bg-[#FFF8F0] text-[#161A2E]">
+        <BrandBar>
+          <span data-testid="projector-status" className="mr-pill mr-pill-cream !text-sm">
+            Ended
+          </span>
+        </BrandBar>
+        <main className="flex flex-1 flex-col items-center justify-center gap-6 px-10 text-center">
+          <div className="mr-card-navy max-w-3xl px-12 py-10">
+            <h1 className="mr-display text-5xl text-[#FFF8F0]" dir="auto">
+              {snapshot?.title ?? "MicRelay Session"}
+            </h1>
+            <p className="mt-4 text-3xl font-bold text-[#A9C9E8]">This room has ended</p>
+          </div>
+        </main>
+      </div>
     );
   }
 
@@ -341,35 +350,32 @@ export function ProjectorView({
   const levelPercent = Math.round(audioLevel * 100);
 
   return (
-    <main className="flex h-dvh w-screen flex-col justify-between overflow-hidden bg-slate-950 px-10 py-8 text-white">
+    <div className="flex h-dvh w-screen flex-col overflow-hidden bg-[#FFF8F0] text-[#161A2E]">
       {/* Top Broadcast Header */}
-      <header className="flex shrink-0 items-center justify-between gap-6">
-        <div className="min-w-0 flex items-center gap-4">
-          <span className="shrink-0 rounded-xl bg-emerald-500 px-3.5 py-1.5 text-lg font-extrabold tracking-wider text-slate-950">
-            MicRelay
-          </span>
-          <h1 className="truncate text-3xl font-bold tracking-tight text-white xl:text-4xl" dir="auto">
-            {snapshot?.title ?? "Loading room…"}
-          </h1>
-        </div>
+      <BrandBar>
+        <h1
+          className="mr-display min-w-0 flex-1 truncate text-2xl text-[#161A2E] xl:text-4xl"
+          dir="auto"
+        >
+          {snapshot?.title ?? "Loading room…"}
+        </h1>
 
-        <div className="flex shrink-0 items-center gap-4">
-          <span className="rounded-full border border-slate-700 bg-slate-900 px-4 py-1.5 text-lg font-semibold text-slate-200">
+        <div className="flex shrink-0 items-center gap-3">
+          <span className="mr-pill mr-pill-cream !px-4 !py-1.5 !text-sm">
             {snapshot?.participantCount ?? 0} joined
           </span>
           {waitingHandsCount > 0 && (
-            <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-4 py-1.5 text-lg font-semibold text-emerald-300">
+            <span className="mr-pill mr-pill-coral !px-4 !py-1.5 !text-sm">
               {waitingHandsCount} in queue
             </span>
           )}
           <span
             data-testid="projector-status"
-            className={`rounded-full px-4 py-1.5 text-base font-bold ${
-              socketStatus === "connected"
-                ? "bg-emerald-500/20 text-emerald-300"
-                : "bg-amber-500/20 text-amber-200"
+            className={`mr-pill !px-4 !py-1.5 !text-sm ${
+              socketStatus === "connected" ? "mr-pill-cream" : "mr-pill-coral"
             }`}
           >
+            {socketStatus === "connected" && <span className="mr-dot" aria-hidden="true" />}
             {socketStatus === "connected"
               ? "Connected"
               : socketStatus === "reconnecting"
@@ -382,150 +388,159 @@ export function ProjectorView({
             type="button"
             onClick={() => void handleToggleFullscreen()}
             aria-label={isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen"}
-            className="rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-1.5 text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
+            className="mr-btn mr-btn-cream mr-btn-sm min-h-9 px-3.5 py-1.5 text-sm"
           >
             {isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
           </button>
         </div>
-      </header>
+      </BrandBar>
 
       {/* Center Stage (16:9 non-scrolling) */}
-      <section className="my-4 flex min-h-0 flex-1 flex-col justify-center gap-6">
-        {activeSpeaker ? (
-          /* ON AIR Active Speaker Stage + Compact Corner Join QR */
-          <div className="grid min-h-0 flex-1 grid-cols-12 items-center gap-8">
-            <div className="col-span-9 flex flex-col justify-center gap-6 rounded-3xl border-4 border-red-500 bg-red-950/35 p-10 shadow-2xl shadow-red-600/20">
-              <div className="flex items-center gap-4">
-                <span className="inline-flex items-center gap-3 rounded-full bg-red-600 px-6 py-2 text-2xl font-black uppercase tracking-widest text-white motion-safe:animate-pulse">
-                  <span className="h-3.5 w-3.5 rounded-full bg-white" aria-hidden="true" />
-                  ON AIR
-                </span>
-                <span className="text-xl font-semibold text-red-200">
-                  {activeSpeaker.trackLiveAt ? "Live Audience Mic" : "Connecting Mic…"}
-                </span>
-              </div>
-
-              <div className="min-w-0">
-                <div
-                  className="truncate text-6xl font-black tracking-tight text-white xl:text-7xl"
-                  dir="auto"
-                >
-                  {activeSpeaker.displayName}
+      <main className="flex min-h-0 flex-1 flex-col justify-between px-8 py-6 xl:px-10">
+        <section className="my-2 flex min-h-0 flex-1 flex-col justify-center gap-6">
+          {activeSpeaker ? (
+            /* ON AIR Active Speaker Stage + Compact Corner Join QR */
+            <div className="grid min-h-0 flex-1 grid-cols-12 items-center gap-8">
+              <div className="mr-card-coral col-span-9 flex flex-col justify-center gap-6 p-10">
+                <div className="flex items-center gap-4">
+                  <span className="mr-pill mr-pill-navy !px-6 !py-2 !text-xl motion-safe:animate-pulse">
+                    <span
+                      className="h-3.5 w-3.5 rounded-full bg-[#FF8066]"
+                      aria-hidden="true"
+                    />
+                    ON AIR
+                  </span>
+                  <span className="text-xl font-extrabold uppercase tracking-wider text-[#161A2E]">
+                    {activeSpeaker.trackLiveAt ? "Live Audience Mic" : "Connecting Mic…"}
+                  </span>
                 </div>
-                {activeSpeaker.seatLabel && (
-                  <div className="mt-2 text-3xl font-semibold text-slate-200" dir="auto">
-                    {activeSpeaker.seatLabel}
-                  </div>
-                )}
-              </div>
 
-              {/* Numeric Audio Level Bar (0..1 relayed from Host Console; decays to 0 when idle) */}
-              <div className="flex flex-col gap-2">
-                <div
-                  role="meter"
-                  aria-label="Speaker audio level"
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={levelPercent}
-                  className="h-5 w-full overflow-hidden rounded-full bg-slate-900/90 p-1"
-                >
+                <div className="min-w-0">
                   <div
-                    data-testid="projector-level-bar"
-                    className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-amber-400 to-red-500 motion-safe:transition-[width] motion-safe:duration-75"
-                    style={{ width: `${levelPercent}%` }}
-                  />
+                    className="mr-display truncate text-6xl text-[#161A2E] xl:text-7xl"
+                    dir="auto"
+                  >
+                    {activeSpeaker.displayName}
+                  </div>
+                  {activeSpeaker.seatLabel && (
+                    <div className="mt-2 text-3xl font-extrabold text-[#1E2A5E]" dir="auto">
+                      {activeSpeaker.seatLabel}
+                    </div>
+                  )}
+                </div>
+
+                {/* Numeric Audio Level Bar (0..1 relayed from Host Console; decays to 0 when idle) */}
+                <div className="flex flex-col gap-2">
+                  <div
+                    role="meter"
+                    aria-label="Speaker audio level"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={levelPercent}
+                    className="mr-lvl !h-6 w-full"
+                  >
+                    <div
+                      data-testid="projector-level-bar"
+                      className="h-full bg-[#1E2A5E] motion-safe:transition-[width] motion-safe:duration-75"
+                      style={{ width: `${levelPercent}%` }}
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
 
-            {/* Compact Corner QR so attendees can still join while someone is speaking */}
-            <aside className="col-span-3 flex flex-col items-center justify-center gap-4 rounded-3xl border border-slate-800 bg-slate-900/90 p-6 text-center">
-              <div className="rounded-2xl bg-white p-3">
-                <QRCodeSVG value={joinUrl} size={170} />
-              </div>
-              <div className="text-sm font-semibold uppercase tracking-widest text-slate-400">
-                Join Q&amp;A
-              </div>
-              <div className="font-mono text-4xl font-black tracking-[0.2em] text-white">
-                {publicCode}
-              </div>
-            </aside>
-          </div>
-        ) : (
-          /* Idle / Waiting State: Giant QR + Short Code + 3-Step Visual Hint */
-          <div className="grid min-h-0 flex-1 grid-cols-12 items-center gap-10">
-            <div className="col-span-5 flex flex-col items-center justify-center">
-              <div className="rounded-3xl bg-white p-6 shadow-2xl">
-                <QRCodeSVG value={joinUrl} size={300} />
-              </div>
-            </div>
-
-            <div className="col-span-7 flex flex-col justify-center gap-6">
-              <div>
-                <div className="text-2xl font-semibold uppercase tracking-widest text-emerald-400">
-                  Join on Your Phone — No App Needed
+              {/* Compact Corner QR so attendees can still join while someone is speaking */}
+              <aside className="mr-card col-span-3 flex flex-col items-center justify-center gap-4 p-6 text-center">
+                <div className="rounded-2xl border-2 border-[#161A2E] bg-white p-3">
+                  <QRCodeSVG value={joinUrl} size={170} />
                 </div>
-                <div
-                  data-testid="projector-short-code"
-                  className="mt-2 font-mono text-7xl font-black tracking-[0.22em] text-white xl:text-8xl"
-                >
+                <div className="text-sm font-extrabold uppercase tracking-widest text-[#4A5070]">
+                  Join Q&amp;A
+                </div>
+                <div className="mr-display text-4xl tracking-[0.12em] text-[#161A2E]">
                   {publicCode}
                 </div>
-                <p className="mt-3 truncate font-mono text-2xl text-slate-300">{displayJoinHost}</p>
+              </aside>
+            </div>
+          ) : (
+            /* Idle / Waiting State: Giant QR + Short Code + 3-Step Visual Hint */
+            <div className="grid min-h-0 flex-1 grid-cols-12 items-center gap-10">
+              <div className="col-span-5 flex flex-col items-center justify-center">
+                <div className="mr-card p-6">
+                  <QRCodeSVG value={joinUrl} size={300} />
+                </div>
               </div>
 
-              <ol className="grid grid-cols-3 gap-4 pt-2">
-                <li className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
-                  <div className="text-lg font-bold text-emerald-400">1. Scan QR</div>
-                  <p className="mt-1 text-xl text-slate-200">Open in browser</p>
-                </li>
-                <li className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
-                  <div className="text-lg font-bold text-emerald-400">2. Raise Hand</div>
-                  <p className="mt-1 text-xl text-slate-200">Or send a text question</p>
-                </li>
-                <li className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
-                  <div className="text-lg font-bold text-emerald-400">3. Hold to Speak</div>
-                  <p className="mt-1 text-xl text-slate-200">When host approves</p>
-                </li>
-              </ol>
-            </div>
-          </div>
-        )}
+              <div className="col-span-7 flex flex-col justify-center gap-6">
+                <div>
+                  <span className="mr-pill mr-pill-coral !px-4 !py-1 !text-sm">
+                    Join on Your Phone — No App Needed
+                  </span>
+                  <div
+                    data-testid="projector-short-code"
+                    className="mr-queue-num mt-3 !text-7xl tracking-[0.14em] xl:!text-8xl"
+                  >
+                    {publicCode}
+                  </div>
+                  <p className="mt-3 truncate font-mono text-2xl font-bold text-[#1E2A5E]">
+                    {displayJoinHost}
+                  </p>
+                </div>
 
-        {/* Text Question Spotlight Overlay Card */}
-        {spotlight && spotlight.textBody && (
-          <section
-            aria-label="Spotlight Question"
-            className="shrink-0 rounded-3xl border-2 border-amber-400/70 bg-amber-950/45 px-8 py-6"
-          >
-            <div className="flex items-center justify-between gap-4">
-              <span className="rounded-full bg-amber-400 px-3.5 py-1 text-sm font-black uppercase tracking-wider text-slate-950">
-                Audience Question
-              </span>
-              <span className="text-xl font-semibold text-amber-200" dir="auto">
-                {spotlight.displayName}
-                {spotlight.seatLabel ? ` • ${spotlight.seatLabel}` : ""}
-              </span>
+                <ol className="grid grid-cols-3 gap-4 pt-2">
+                  <li className="mr-card-peach p-5">
+                    <div className="mr-display text-2xl text-[#161A2E]">1. Scan QR</div>
+                    <p className="mt-1 text-lg font-bold text-[#4A5070]">Open in browser</p>
+                  </li>
+                  <li className="mr-card-blue p-5">
+                    <div className="mr-display text-2xl text-[#161A2E]">2. Raise Hand</div>
+                    <p className="mt-1 text-lg font-bold text-[#161A2E]/80">
+                      Or send a text question
+                    </p>
+                  </li>
+                  <li className="mr-card bg-[#6FA8FF] p-5">
+                    <div className="mr-display text-2xl text-[#161A2E]">3. Hold to Speak</div>
+                    <p className="mt-1 text-lg font-bold text-[#161A2E]/80">When host approves</p>
+                  </li>
+                </ol>
+              </div>
             </div>
-            <blockquote
-              className="mt-3 line-clamp-3 text-3xl font-bold leading-snug text-white xl:text-4xl"
-              dir="auto"
+          )}
+
+          {/* Text Question Spotlight Overlay Card */}
+          {spotlight && spotlight.textBody && (
+            <section
+              aria-label="Spotlight Question"
+              className="mr-card-navy shrink-0 px-8 py-6"
             >
-              “{spotlight.textBody}”
-            </blockquote>
-          </section>
-        )}
-      </section>
+              <div className="flex items-center justify-between gap-4">
+                <span className="mr-pill mr-pill-coral !px-4 !py-1 !text-sm">
+                  Audience Question
+                </span>
+                <span className="text-xl font-bold text-[#A9C9E8]" dir="auto">
+                  {spotlight.displayName}
+                  {spotlight.seatLabel ? ` • ${spotlight.seatLabel}` : ""}
+                </span>
+              </div>
+              <blockquote
+                className="mt-3 line-clamp-3 text-3xl font-bold leading-snug text-[#FFF8F0] xl:text-4xl"
+                dir="auto"
+              >
+                “{spotlight.textBody}”
+              </blockquote>
+            </section>
+          )}
+        </section>
 
-      {/* Subtle Footer */}
-      <footer className="flex shrink-0 items-center justify-between text-base text-slate-400">
-        <span>
-          {snapshot?.locked
-            ? "Room is currently locked for new joins"
-            : "Microphone stays off until host approves your turn"}
-        </span>
-        <span className="font-mono text-slate-500">Code: {publicCode}</span>
-      </footer>
-    </main>
+        {/* Subtle Footer */}
+        <footer className="flex shrink-0 items-center justify-between pt-2 text-base font-bold text-[#4A5070]">
+          <span>
+            {snapshot?.locked
+              ? "Room is currently locked for new joins"
+              : "Microphone stays off until host approves your turn"}
+          </span>
+          <span className="font-mono text-[#161A2E]">Code: {publicCode}</span>
+        </footer>
+      </main>
+    </div>
   );
 }

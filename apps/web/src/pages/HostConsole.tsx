@@ -3,6 +3,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { AudioMeter } from "../components/AudioMeter.js";
+import { BrandBar } from "../components/BrandBar.js";
 import { HoldToTalkButton } from "../components/HoldToTalkButton.js";
 import { defaultApiClient, type ApiClient } from "../lib/apiClient.js";
 import { EMPTY_HOST_TELEMETRY, type HostAudioTelemetry } from "../lib/audioConstraints.js";
@@ -51,6 +52,16 @@ const HOST_HYGIENE_ITEMS = [
   "Exclude this site from Chrome Memory Saver / browser tab discard.",
   "Keep a physical PA mixer channel mute fader within arm's reach.",
 ] as const;
+
+function getInitials(name: string): string {
+  const parts = name
+    .trim()
+    .split(/\s+/)
+    .filter((p) => p.length > 0);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
+}
 
 export interface HostConsoleProps {
   apiClient?: ApiClient;
@@ -1046,14 +1057,23 @@ export function HostConsole({
 
   if (!session?.hostToken) {
     return (
-      <main className="mx-auto flex min-h-dvh w-full max-w-xl flex-col justify-center gap-4 overflow-x-clip px-4 py-8 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-12">
-        <h1 className="text-2xl font-bold text-white">Host Session Required</h1>
-        <p className="text-sm text-slate-300">
-          No host credentials were found in this browser for room{" "}
-          <span className="font-mono">{roomId}</span>. Open your saved Host Recovery Link
-          (<code className="text-emerald-300">/host/{roomId}#ht=...</code>) or create a new room.
-        </p>
-      </main>
+      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#FFF8F0] text-[#161A2E]">
+        <BrandBar linkHome />
+        <main className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center gap-4 px-4 py-8 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-12">
+          <section className="mr-card flex flex-col gap-3 p-6">
+            <h1 className="mr-display text-3xl text-[#161A2E]">Host Session Required</h1>
+            <p className="text-sm font-semibold text-[#4A5070]">
+              No host credentials were found in this browser for room{" "}
+              <span className="font-mono font-bold text-[#161A2E]">{roomId}</span>. Open your saved
+              Host Recovery Link (
+              <code className="rounded bg-[#FBE4D2] px-1.5 py-0.5 text-[#1E2A5E]">
+                /host/{roomId}#ht=...
+              </code>
+              ) or create a new room.
+            </p>
+          </section>
+        </main>
+      </div>
     );
   }
 
@@ -1074,827 +1094,850 @@ export function HostConsole({
     Boolean(activeSpeaker) || isRevoking || isEnded || approvingRequestId !== null;
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-6xl flex-col gap-4 overflow-x-clip px-3 py-4 pb-[max(2rem,env(safe-area-inset-bottom))] sm:gap-5 sm:px-5 sm:py-6">
-      {/* Top Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/80 p-4">
-        <div className="flex flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-bold text-white" dir="auto">
+    <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#FFF8F0] text-[#161A2E]">
+      <BrandBar>
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            data-testid="socket-status"
+            className={`mr-pill ${
+              isEnded
+                ? "mr-pill-navy"
+                : socketStatus === "connected"
+                  ? "mr-pill-cream"
+                  : "mr-pill-coral"
+            }`}
+          >
+            {socketStatus === "connected" && !isEnded && (
+              <i className="mr-dot" aria-hidden="true" />
+            )}
+            {isEnded
+              ? "Ended"
+              : socketStatus === "connected"
+                ? "Connected"
+                : socketStatus === "reconnecting"
+                  ? "Reconnecting"
+                  : socketStatus === "disconnected"
+                    ? "Disconnected"
+                    : "Connecting"}
+          </span>
+          {snapshot?.locked && !isEnded && (
+            <span className="mr-pill mr-pill-coral">Locked</span>
+          )}
+          <span data-testid="attendee-count" className="mr-pill mr-pill-cream">
+            {snapshot?.participantCount ?? 0} attendees online
+          </span>
+        </div>
+      </BrandBar>
+
+      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-3 py-4 pb-[max(2rem,env(safe-area-inset-bottom))] sm:gap-5 sm:px-5 sm:py-6">
+        {/* Room Header & Quick Actions */}
+        <header className="mr-card flex flex-wrap items-center justify-between gap-4 p-4 sm:p-5">
+          <div className="flex min-w-0 flex-col gap-1">
+            <h1 className="mr-display break-words text-2xl text-[#161A2E] sm:text-3xl" dir="auto">
               {snapshot?.title ?? "Loading room…"}
             </h1>
-            <span
-              data-testid="socket-status"
-              className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                isEnded
-                  ? "bg-slate-700 text-slate-200"
-                  : socketStatus === "connected"
-                    ? "bg-emerald-500/20 text-emerald-300"
-                    : "bg-amber-500/20 text-amber-200"
-              }`}
-            >
-              {isEnded
-                ? "Ended"
-                : socketStatus === "connected"
-                  ? "Connected"
-                  : socketStatus === "reconnecting"
-                    ? "Reconnecting"
-                    : socketStatus === "disconnected"
-                      ? "Disconnected"
-                      : "Connecting"}
-            </span>
-            {snapshot?.locked && !isEnded && (
-              <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-xs font-semibold text-amber-200">
-                Locked
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[#4A5070]">
+              <span>
+                Code:{" "}
+                <strong className="rounded-lg border-2 border-[#161A2E] bg-[#FFF8F0] px-2 py-0.5 font-mono text-sm tracking-widest text-[#161A2E]">
+                  {snapshot?.publicCode ?? "------"}
+                </strong>
               </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {!isEnded && inviteUrl && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void copyToClipboard(inviteUrl, "Invite link")}
+                  className="mr-btn mr-btn-cream mr-btn-sm px-3 py-1.5 text-xs"
+                >
+                  Copy Invite Link
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowQrModal((v) => !v)}
+                  className="mr-btn mr-btn-cream mr-btn-sm px-3 py-1.5 text-xs"
+                >
+                  {showQrModal ? "Hide QR" : "Show QR"}
+                </button>
+              </>
+            )}
+
+            {!isEnded && projectorUrl && (
+              <>
+                <a
+                  href={projectorUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mr-btn mr-btn-blue mr-btn-sm px-3 py-1.5 text-xs no-underline"
+                >
+                  Open Projector View
+                </a>
+                <button
+                  type="button"
+                  onClick={() => void copyToClipboard(projectorUrl, "Projector link")}
+                  className="mr-btn mr-btn-cream mr-btn-sm px-3 py-1.5 text-xs"
+                >
+                  Copy Projector Link
+                </button>
+              </>
+            )}
+
+            {!isEnded && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void copyToClipboard(recoveryUrl, "Host recovery link")}
+                  className="mr-btn mr-btn-cream mr-btn-sm px-3 py-1.5 text-xs"
+                >
+                  Copy Host Recovery Link
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!snapshot}
+                  onClick={() => void handleToggleLock()}
+                  className="mr-btn mr-btn-cream mr-btn-sm px-3 py-1.5 text-xs"
+                >
+                  {snapshot?.locked ? "Unlock Room" : "Lock Room"}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!snapshot}
+                  onClick={() => setConfirmEndOpen(true)}
+                  className="mr-btn mr-btn-coral mr-btn-sm px-3 py-1.5 text-xs"
+                >
+                  End Room
+                </button>
+              </>
+            )}
+
+            {isEnded && (
+              <Link to="/" className="mr-btn mr-btn-sm px-4 py-1.5 text-xs no-underline">
+                Create New Room
+              </Link>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
-            <span>
-              Code:{" "}
-              <strong className="font-mono text-sm tracking-widest text-white">
-                {snapshot?.publicCode ?? "------"}
-              </strong>
-            </span>
-            <span>•</span>
-            <span data-testid="attendee-count">
-              {snapshot?.participantCount ?? 0} attendees online
-            </span>
-          </div>
-        </div>
+        </header>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {!isEnded && inviteUrl && (
-            <>
-              <button
-                type="button"
-                onClick={() => void copyToClipboard(inviteUrl, "Invite link")}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-              >
-                Copy Invite Link
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowQrModal((v) => !v)}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-              >
-                {showQrModal ? "Hide QR" : "Show QR"}
-              </button>
-            </>
-          )}
-
-          {!isEnded && projectorUrl && (
-            <>
-              <a
-                href={projectorUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 text-xs font-semibold text-indigo-200 hover:bg-indigo-500/25"
-              >
-                Open Projector View
-              </a>
-              <button
-                type="button"
-                onClick={() => void copyToClipboard(projectorUrl, "Projector link")}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-              >
-                Copy Projector Link
-              </button>
-            </>
-          )}
-
-          {!isEnded && (
-            <>
-              <button
-                type="button"
-                onClick={() => void copyToClipboard(recoveryUrl, "Host recovery link")}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-              >
-                Copy Host Recovery Link
-              </button>
-
-              <button
-                type="button"
-                disabled={!snapshot}
-                onClick={() => void handleToggleLock()}
-                className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/20 disabled:opacity-40"
-              >
-                {snapshot?.locked ? "Unlock Room" : "Lock Room"}
-              </button>
-
-              <button
-                type="button"
-                disabled={!snapshot}
-                onClick={() => setConfirmEndOpen(true)}
-                className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs font-semibold text-red-200 hover:bg-red-500/20 disabled:opacity-40"
-              >
-                End Room
-              </button>
-            </>
-          )}
-
-          {isEnded && (
-            <Link
-              to="/"
-              className="rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
-            >
-              Create New Room
-            </Link>
-          )}
-        </div>
-      </header>
-
-      {isEnded && (
-        <section
-          role="status"
-          className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-700 bg-slate-900 p-5"
-        >
-          <div>
-            <h2 className="text-lg font-bold text-white">Room Ended</h2>
-            <p className="text-sm text-slate-300">
-              All attendees have been disconnected and audio connections are closed. This room
-              cannot be reopened.
-            </p>
-          </div>
-          <Link
-            to="/"
-            className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400"
+        {isEnded && (
+          <section
+            role="status"
+            className="mr-card-peach flex flex-wrap items-center justify-between gap-4 p-5"
           >
-            Create New Room
-          </Link>
-        </section>
-      )}
-
-      {!isEnded && showQrModal && inviteUrl && (
-        <section className="flex flex-wrap items-center gap-6 rounded-xl border border-slate-800 bg-slate-900/90 p-5">
-          <div className="rounded-xl bg-white p-3">
-            <QRCodeSVG value={inviteUrl} size={160} />
-          </div>
-          <div className="flex flex-col gap-1 text-sm">
-            <div className="text-xs uppercase tracking-wider text-slate-400">Attendee Join QR</div>
-            <div className="font-mono text-2xl font-bold tracking-widest text-white">
-              {snapshot?.publicCode}
-            </div>
-            <p className="max-w-md break-all font-mono text-xs text-slate-400">{inviteUrl}</p>
-          </div>
-        </section>
-      )}
-
-      {confirmEndOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Confirm End Room"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4"
-        >
-          <div className="flex w-full max-w-md flex-col gap-4 rounded-2xl border border-red-500/50 bg-slate-900 p-6 shadow-2xl">
-            <h2 className="text-lg font-bold text-white">End Room Permanently?</h2>
-            <p className="text-sm text-slate-200">
-              All attendees will be immediately disconnected, any active speaker will be muted, and
-              this room cannot be reopened.
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={endingRoom}
-                onClick={() => setConfirmEndOpen(false)}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={endingRoom}
-                onClick={() => void handleEndRoom()}
-                className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
-              >
-                {endingRoom ? "Ending Room…" : "Confirm End Room"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {toastMessage && (
-        <div
-          role="status"
-          className="rounded-lg border border-emerald-500/40 bg-emerald-950/70 px-4 py-2 text-xs font-medium text-emerald-200"
-        >
-          {toastMessage}
-        </div>
-      )}
-
-      {errorMessage && (
-        <div
-          role="alert"
-          className="rounded-lg border border-red-500/40 bg-red-950/70 px-4 py-2.5 text-sm text-red-200"
-        >
-          {errorMessage}
-        </div>
-      )}
-
-      {/* Always-Visible Audio Control Strip (hidden once room has permanently ended) */}
-      {!isEnded && (
-        <section className="flex flex-col gap-4 rounded-xl border border-slate-800 bg-slate-900/80 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              {audioStarted && audioStatus === "disconnected" ? (
-                <button
-                  type="button"
-                  disabled={audioConnecting}
-                  onClick={() => void handleStartOrReconnectAudio()}
-                  className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
-                >
-                  {audioConnecting ? "Reconnecting Audio…" : "Audio Disconnected — Reconnect"}
-                </button>
-              ) : audioStatus === "connected" ? (
-                <span className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-sm font-semibold text-emerald-300">
-                  Audio Ready
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  disabled={audioConnecting}
-                  onClick={() => void handleStartOrReconnectAudio()}
-                  className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
-                >
-                  {audioConnecting ? "Starting Audio…" : "Start Audio Engine"}
-                </button>
-              )}
-
-              <button
-                type="button"
-                disabled={!audioStarted}
-                onClick={handleTestTone}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
-              >
-                Play Test Tone
-              </button>
-
-              <button
-                type="button"
-                disabled={!audioStarted}
-                onClick={handleToggleMute}
-                className={`rounded-lg px-3.5 py-2 text-xs font-semibold disabled:opacity-40 ${
-                  muted
-                    ? "bg-red-600 text-white hover:bg-red-500"
-                    : "border border-red-500/50 bg-red-500/10 text-red-200 hover:bg-red-500/20"
-                }`}
-              >
-                {muted ? "Unmute Host Output" : "Host Panic Mute"}
-              </button>
-
-              <button
-                type="button"
-                data-testid="toggle-talkback"
-                disabled={!audioStarted || audioStatus !== "connected" || talkbackEnabling}
-                onClick={() => void handleToggleTalkback()}
-                className={`rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors disabled:opacity-40 ${
-                  talkbackEnabled
-                    ? "border-sky-400/60 bg-sky-500/20 text-sky-100 hover:bg-sky-500/30"
-                    : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
-                }`}
-              >
-                {talkbackEnabling
-                  ? talkbackEnabled
-                    ? "Disabling Talkback…"
-                    : "Arming Talkback…"
-                  : talkbackEnabled
-                    ? "Talkback: ON (Disable)"
-                    : "Enable Talkback"}
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-300 sm:gap-3">
-              <label htmlFor="console-master-gain">
-                Master Gain ({Math.round(masterGain * 100)}%)
-              </label>
-              <input
-                id="console-master-gain"
-                type="range"
-                min={MASTER_GAIN_MIN}
-                max={MASTER_GAIN_MAX}
-                step={0.05}
-                value={masterGain}
-                onChange={(e) => handleGainChange(Number(e.target.value))}
-                className="w-28 accent-emerald-400 sm:w-32"
-              />
-              <button
-                type="button"
-                aria-expanded={dspDrawerOpen}
-                aria-controls="host-dsp-drawer"
-                onClick={() => setDspDrawerOpen((open) => !open)}
-                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
-                  dspConfig.dspEnabled
-                    ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
-                    : "border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
-                }`}
-              >
-                {dspConfig.dspEnabled ? "DSP: Active" : "DSP: Bypass"} {dspDrawerOpen ? "▴" : "▾"}
-              </button>
-
-              <button
-                type="button"
-                aria-expanded={telemetryOpen}
-                aria-controls="host-telemetry-drawer"
-                onClick={() => setTelemetryOpen((open) => !open)}
-                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
-                  telemetryOpen
-                    ? "border-indigo-500/50 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25"
-                    : "border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
-                }`}
-              >
-                Telemetry {telemetryOpen ? "▴" : "▾"}
-              </button>
-            </div>
-          </div>
-
-          <AudioMeter reading={meter} muted={muted || talkbackTransmitting} />
-
-          {/* Opt-In Host Talkback (Hold to Reply) — OFF by default for auditorium PA feedback safety */}
-          {talkbackEnabled && (
-            <div
-              data-testid="host-talkback-panel"
-              className="flex flex-col gap-2 rounded-xl border border-sky-500/40 bg-sky-950/30 p-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-sky-100">
-                  Host Talkback (Hybrid / Remote Reply)
-                </span>
-                <span className="text-[11px] text-sky-200/80">
-                  {talkbackTransmitting
-                    ? "Local playback muted while replying to prevent echo"
-                    : "Mic armed & muted — hold button to reply"}
-                </span>
-              </div>
-              <HoldToTalkButton
-                compact
-                testId="host-talkback-ptt"
-                disabled={!audioStarted || audioStatus !== "connected" || isEnded}
-                isTransmitting={talkbackTransmitting}
-                onTransmitChange={handleTalkbackTransmitChange}
-                idleLabel="HOLD TO REPLY (TALKBACK)"
-                transmittingLabel="REPLYING LIVE — RELEASE TO MUTE"
-                idleHint="Local playback auto-mutes while held to prevent echo loops"
-                transmittingHint="Speaking to remote attendees — release or press Spacebar to mute"
-              />
-            </div>
-          )}
-
-          {/* Collapsible WebRTC Diagnostics Drawer (T2.5) */}
-          {telemetryOpen && (
-            <div
-              id="host-telemetry-drawer"
-              aria-label="WebRTC Diagnostics"
-              className="flex flex-col gap-3 rounded-lg border border-slate-800 bg-slate-950/80 p-4 text-xs"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-white">WebRTC Audio Diagnostics</span>
-                <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
-                  Wake Lock:{" "}
-                  <strong
-                    className={
-                      wakeLockStatus === "active"
-                        ? "text-emerald-300"
-                        : wakeLockStatus === "unsupported"
-                          ? "text-slate-400"
-                          : "text-amber-300"
-                    }
-                  >
-                    {wakeLockStatus === "active"
-                      ? "Active"
-                      : wakeLockStatus === "unsupported"
-                        ? "Unsupported"
-                        : "Inactive"}
-                  </strong>
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
-                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                    ICE Candidate
-                  </div>
-                  <div className="mt-1 font-mono text-sm font-semibold text-white">
-                    {telemetry.localCandidateType}
-                    {telemetry.protocol ? ` (${telemetry.protocol.toUpperCase()})` : ""}
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
-                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                    ICE RTT (Transport)
-                  </div>
-                  <div className="mt-1 font-mono text-sm font-semibold text-white">
-                    {telemetry.iceRttMs !== null ? `${telemetry.iceRttMs} ms` : "—"}
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
-                  <div className="text-[10px] uppercase tracking-wider text-slate-400">Jitter</div>
-                  <div className="mt-1 font-mono text-sm font-semibold text-white">
-                    {telemetry.jitterMs !== null ? `${telemetry.jitterMs} ms` : "—"}
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
-                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                    Packet Loss
-                  </div>
-                  <div className="mt-1 font-mono text-sm font-semibold text-white">
-                    {telemetry.packetLossPct !== null ? `${telemetry.packetLossPct}%` : "—"}
-                  </div>
-                </div>
-              </div>
-
-              <p className="text-[11px] text-slate-400">
-                ICE RTT measures WebRTC transport round-trip only — it is not end-to-end phone-to-PA
-                acoustic latency. Stats populate when a remote speaker track is live.
+            <div>
+              <h2 className="mr-display text-2xl text-[#161A2E]">Room Ended</h2>
+              <p className="mt-1 text-sm font-semibold text-[#161A2E]/80">
+                All attendees have been disconnected and audio connections are closed. This room
+                cannot be reopened.
               </p>
             </div>
-          )}
+            <Link to="/" className="mr-btn px-5 py-2.5 text-sm no-underline">
+              Create New Room
+            </Link>
+          </section>
+        )}
 
-          {/* Collapsible Experimental DSP & Output Device Drawer (T2.2) */}
-          {dspDrawerOpen && (
-            <div
-              id="host-dsp-drawer"
-              className="flex flex-col gap-3 rounded-lg border border-slate-800 bg-slate-950/80 p-4 text-xs"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-col gap-0.5">
-                  <span className="font-semibold text-white">
-                    Experimental Web Audio DSP &amp; Output Routing
-                  </span>
-                  <span className="text-[11px] text-amber-200/90">
-                    Experimental smoothing only — NOT a brick-wall hardware limiter and does not
-                    guarantee feedback immunity. Keep a physical mixer mute reachable.
-                  </span>
-                </div>
+        {!isEnded && showQrModal && inviteUrl && (
+          <section className="mr-card-peach flex flex-wrap items-center gap-6 p-5">
+            <div className="rounded-2xl border-[2.5px] border-[#161A2E] bg-white p-3 shadow-[4px_4px_0_#161A2E]">
+              <QRCodeSVG value={inviteUrl} size={160} />
+            </div>
+            <div className="flex min-w-0 flex-1 flex-col gap-1 text-sm">
+              <div className="text-xs font-extrabold uppercase tracking-wider text-[#4A5070]">
+                Attendee Join QR
+              </div>
+              <div className="mr-display text-4xl tracking-wider text-[#161A2E]">
+                {snapshot?.publicCode}
+              </div>
+              <p className="max-w-md break-all font-mono text-xs font-semibold text-[#4A5070]">
+                {inviteUrl}
+              </p>
+            </div>
+          </section>
+        )}
+
+        {confirmEndOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm End Room"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#161A2E]/75 p-4"
+          >
+            <div className="mr-card flex w-full max-w-md flex-col gap-4 p-6">
+              <h2 className="mr-display text-2xl text-[#161A2E]">End Room Permanently?</h2>
+              <p className="text-sm font-semibold text-[#4A5070]">
+                All attendees will be immediately disconnected, any active speaker will be muted, and
+                this room cannot be reopened.
+              </p>
+              <div className="flex flex-wrap justify-end gap-2">
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={!dspConfig.dspEnabled}
-                  onClick={() => handleUpdateDsp({ dspEnabled: !dspConfig.dspEnabled })}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                    !dspConfig.dspEnabled
-                      ? "border border-slate-600 bg-slate-800 text-slate-100 hover:bg-slate-700"
-                      : "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
+                  disabled={endingRoom}
+                  onClick={() => setConfirmEndOpen(false)}
+                  className="mr-btn mr-btn-cream mr-btn-sm px-4 py-2 text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={endingRoom}
+                  onClick={() => void handleEndRoom()}
+                  className="mr-btn mr-btn-coral mr-btn-sm px-4 py-2 text-xs"
+                >
+                  {endingRoom ? "Ending Room…" : "Confirm End Room"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {toastMessage && (
+          <div
+            role="status"
+            className="rounded-2xl border-[2.5px] border-[#161A2E] bg-[#A9C9E8] px-4 py-2.5 text-xs font-extrabold text-[#161A2E] shadow-[4px_4px_0_#161A2E]"
+          >
+            {toastMessage}
+          </div>
+        )}
+
+        {errorMessage && (
+          <div
+            role="alert"
+            className="rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FF8066] px-4 py-2.5 text-sm font-bold text-[#161A2E] shadow-[4px_4px_0_#161A2E]"
+          >
+            {errorMessage}
+          </div>
+        )}
+
+        {/* Always-Visible Audio Control Strip (hidden once room has permanently ended) */}
+        {!isEnded && (
+          <section className="mr-card flex flex-col gap-4 p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                {audioStarted && audioStatus === "disconnected" ? (
+                  <button
+                    type="button"
+                    disabled={audioConnecting}
+                    onClick={() => void handleStartOrReconnectAudio()}
+                    className="mr-btn mr-btn-coral px-4 py-2 text-sm"
+                  >
+                    {audioConnecting ? "Reconnecting Audio…" : "Audio Disconnected — Reconnect"}
+                  </button>
+                ) : audioStatus === "connected" ? (
+                  <span className="mr-pill mr-pill-blue px-3.5 py-2 text-sm">
+                    <i className="mr-dot" aria-hidden="true" />
+                    Audio Ready
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={audioConnecting}
+                    onClick={() => void handleStartOrReconnectAudio()}
+                    className="mr-btn px-4 py-2 text-sm"
+                  >
+                    {audioConnecting ? "Starting Audio…" : "Start Audio Engine"}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={!audioStarted}
+                  onClick={handleTestTone}
+                  className="mr-btn mr-btn-cream mr-btn-sm px-3.5 py-2 text-xs"
+                >
+                  Play Test Tone
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!audioStarted}
+                  onClick={handleToggleMute}
+                  className={`mr-btn mr-btn-sm px-3.5 py-2 text-xs ${
+                    muted ? "mr-btn-navy" : "mr-btn-coral"
                   }`}
                 >
-                  {dspConfig.dspEnabled ? "Bypass DSP (Turn Off)" : "Bypass ON — Enable DSP"}
+                  {muted ? "Unmute Host Output" : "Host Panic Mute"}
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="toggle-talkback"
+                  disabled={!audioStarted || audioStatus !== "connected" || talkbackEnabling}
+                  onClick={() => void handleToggleTalkback()}
+                  className={`mr-btn mr-btn-sm px-3.5 py-2 text-xs ${
+                    talkbackEnabled ? "" : "mr-btn-cream"
+                  }`}
+                >
+                  {talkbackEnabling
+                    ? talkbackEnabled
+                      ? "Disabling Talkback…"
+                      : "Arming Talkback…"
+                    : talkbackEnabled
+                      ? "Talkback: ON (Disable)"
+                      : "Enable Talkback"}
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 border-t border-slate-800/80 pt-3 md:grid-cols-3">
-                {/* 120 Hz High-Pass Filter */}
-                <div className="flex flex-col gap-2 rounded-lg border border-slate-800 bg-slate-900/70 p-3">
-                  <label className="flex items-center gap-2 font-medium text-slate-200">
-                    <input
-                      type="checkbox"
-                      checked={dspConfig.hpfEnabled}
-                      disabled={!dspConfig.dspEnabled}
-                      onChange={(e) => handleUpdateDsp({ hpfEnabled: e.target.checked })}
-                      className="accent-emerald-400"
-                    />
-                    <span>High-Pass Filter ({dspConfig.hpfFrequencyHz} Hz)</span>
-                  </label>
-                  <input
-                    aria-label="High-Pass Filter Frequency"
-                    type="range"
-                    min={HPF_FREQ_MIN_HZ}
-                    max={HPF_FREQ_MAX_HZ}
-                    step={5}
-                    disabled={!dspConfig.dspEnabled || !dspConfig.hpfEnabled}
-                    value={dspConfig.hpfFrequencyHz}
-                    onChange={(e) => handleUpdateDsp({ hpfFrequencyHz: Number(e.target.value) })}
-                    className="w-full accent-emerald-400 disabled:opacity-40"
-                  />
-                  <span className="text-[11px] text-slate-400">
-                    Reduces handling rumble (80–150 Hz, Q = 0.707).
-                  </span>
-                </div>
-
-                {/* Experimental Dynamics Compressor */}
-                <div className="flex flex-col gap-2 rounded-lg border border-slate-800 bg-slate-900/70 p-3">
-                  <label className="flex items-center gap-2 font-medium text-slate-200">
-                    <input
-                      type="checkbox"
-                      checked={dspConfig.compressorEnabled}
-                      disabled={!dspConfig.dspEnabled}
-                      onChange={(e) => handleUpdateDsp({ compressorEnabled: e.target.checked })}
-                      className="accent-emerald-400"
-                    />
-                    <span>Experimental Compressor</span>
-                  </label>
-                  <span className="text-[11px] text-slate-400">
-                    Threshold -18 dB · Knee 12 dB · Ratio 12:1 · 3 ms attack. Not a brick-wall
-                    limiter.
-                  </span>
-                </div>
-
-                {/* Audio Output Device Picker (Chromium setSinkId) */}
-                <div className="flex flex-col gap-2 rounded-lg border border-slate-800 bg-slate-900/70 p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="host-output-device" className="font-medium text-slate-200">
-                      Audio Output Device
-                    </label>
-                    {outputSelectionSupported && (
-                      <button
-                        type="button"
-                        onClick={() => void refreshOutputDevices()}
-                        className="text-[11px] text-emerald-300 hover:underline"
-                      >
-                        Refresh
-                      </button>
-                    )}
-                  </div>
-                  {outputSelectionSupported ? (
-                    <select
-                      id="host-output-device"
-                      value={selectedOutputId}
-                      onChange={(e) => void handleSelectOutputDevice(e.target.value)}
-                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
-                    >
-                      {outputDevices.length === 0 ? (
-                        <option value="">Default System Output</option>
-                      ) : (
-                        outputDevices.map((device) => (
-                          <option key={device.deviceId || "default"} value={device.deviceId}>
-                            {device.label}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  ) : (
-                    <p className="text-[11px] text-slate-400">
-                      Output device switching is supported on Chromium browsers in HTTPS; Safari and
-                      Firefox use your OS default output.
-                    </p>
-                  )}
-                  {outputNotice && (
-                    <p role="status" className="text-[11px] text-amber-300">
-                      {outputNotice}
-                    </p>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Active Speaker Stage Card */}
-      {!isEnded && (
-        <section className="rounded-xl border border-slate-800 bg-slate-900/80 p-5">
-          {isRevoking ? (
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-500/50 bg-amber-950/50 p-4">
-              <div>
-                <div className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                  REVOKING — FAIL-CLOSED
-                </div>
-                <p className="text-sm text-amber-100">
-                  Revoking mic permission… Mute physical mixer channel if needed, then retry Mute.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleCut()}
-                className="w-full rounded-xl bg-red-600 px-5 py-3 text-sm font-bold text-white hover:bg-red-500 sm:w-auto"
-              >
-                RETRY MUTE MIC (SPACEBAR)
-              </button>
-            </div>
-          ) : activeSpeaker ? (
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-red-500/50 bg-red-950/30 p-4">
-              <div className="flex min-w-0 flex-col gap-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-full bg-red-600 px-2.5 py-0.5 text-xs font-bold uppercase text-white motion-safe:animate-pulse">
-                    {activeSpeaker.trackLiveAt ? "ON AIR" : "WAITING FOR MIC"}
-                  </span>
-                  <span className="font-mono text-sm text-slate-200" data-testid="speaker-countdown">
-                    {activeSpeaker.trackLiveAt
-                      ? `Slot remaining: ${formatCountdown(activeSpeaker.slotDeadlineAt, nowMs)}`
-                      : `Arm grace: ${formatCountdown(activeSpeaker.armDeadlineAt, nowMs)}`}
-                  </span>
-                </div>
-                <div className="break-words text-xl font-bold text-white sm:text-2xl" dir="auto">
-                  {activeSpeaker.displayName}
-                  {activeSpeaker.seatLabel ? (
-                    <span className="ml-2 text-base font-normal text-slate-300">
-                      • {activeSpeaker.seatLabel}
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => void handleCut()}
-                className="w-full rounded-xl bg-red-600 px-6 py-4 text-base font-bold tracking-wide text-white shadow-lg shadow-red-600/30 hover:bg-red-500 sm:w-auto"
-              >
-                MUTE MIC (SPACEBAR)
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-400">
-              <span>Floor Open — Select a queued attendee to grant the mic</span>
-              <span className="text-xs text-slate-500">Spacebar always mutes the active mic</span>
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Unified Moderation Queue (Split Voice & Text Columns) */}
-      <section className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        {/* Voice Queue */}
-        <div className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900/80 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-semibold text-white">Voice Queue ({voiceQueue.length})</h2>
-            <span className="text-xs text-slate-400">Ordered by server sequence</span>
-          </div>
-
-          {voiceQueue.length === 0 ? (
-            <p className="py-6 text-center text-sm text-slate-500">No raised hands yet.</p>
-          ) : (
-            <ul className="flex flex-col gap-2.5">
-              {voiceQueue.map((item) => (
-                <li
-                  key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/70 p-3"
+              <div className="flex flex-wrap items-center gap-2.5 text-xs font-bold text-[#161A2E] sm:gap-3">
+                <label htmlFor="console-master-gain">
+                  Master Gain ({Math.round(masterGain * 100)}%)
+                </label>
+                <input
+                  id="console-master-gain"
+                  type="range"
+                  min={MASTER_GAIN_MIN}
+                  max={MASTER_GAIN_MAX}
+                  step={0.05}
+                  value={masterGain}
+                  onChange={(e) => handleGainChange(Number(e.target.value))}
+                  className="w-28 accent-[#1E2A5E] sm:w-32"
+                />
+                <button
+                  type="button"
+                  aria-expanded={dspDrawerOpen}
+                  aria-controls="host-dsp-drawer"
+                  onClick={() => setDspDrawerOpen((open) => !open)}
+                  className={`mr-btn mr-btn-sm px-3 py-1.5 text-[11px] ${
+                    dspConfig.dspEnabled ? "mr-btn-navy" : "mr-btn-cream"
+                  }`}
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs text-slate-400">#{item.sequenceNo}</span>
-                      <span className="truncate font-semibold text-white" dir="auto">
-                        {item.displayName}
-                      </span>
-                      {item.seatLabel && (
-                        <span className="text-xs text-slate-400" dir="auto">
-                          ({item.seatLabel})
-                        </span>
-                      )}
-                      {item.status !== "QUEUED" && (
-                        <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                          {item.status}
-                        </span>
-                      )}
+                  {dspConfig.dspEnabled ? "DSP: Active" : "DSP: Bypass"} {dspDrawerOpen ? "▴" : "▾"}
+                </button>
+
+                <button
+                  type="button"
+                  aria-expanded={telemetryOpen}
+                  aria-controls="host-telemetry-drawer"
+                  onClick={() => setTelemetryOpen((open) => !open)}
+                  className={`mr-btn mr-btn-sm px-3 py-1.5 text-[11px] ${
+                    telemetryOpen ? "mr-btn-blue" : "mr-btn-cream"
+                  }`}
+                >
+                  Telemetry {telemetryOpen ? "▴" : "▾"}
+                </button>
+              </div>
+            </div>
+
+            <AudioMeter reading={meter} muted={muted || talkbackTransmitting} />
+
+            {/* Opt-In Host Talkback (Hold to Reply) — OFF by default for auditorium PA feedback safety */}
+            {talkbackEnabled && (
+              <div
+                data-testid="host-talkback-panel"
+                className="flex flex-col gap-2.5 rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FBE4D2] p-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-extrabold text-[#161A2E]">
+                    Host Talkback (Hybrid / Remote Reply)
+                  </span>
+                  <span className="text-[11px] font-semibold text-[#4A5070]">
+                    {talkbackTransmitting
+                      ? "Local playback muted while replying to prevent echo"
+                      : "Mic armed & muted — hold button to reply"}
+                  </span>
+                </div>
+                <HoldToTalkButton
+                  compact
+                  testId="host-talkback-ptt"
+                  disabled={!audioStarted || audioStatus !== "connected" || isEnded}
+                  isTransmitting={talkbackTransmitting}
+                  onTransmitChange={handleTalkbackTransmitChange}
+                  idleLabel="HOLD TO REPLY (TALKBACK)"
+                  transmittingLabel="REPLYING LIVE — RELEASE TO MUTE"
+                  idleHint="Local playback auto-mutes while held to prevent echo loops"
+                  transmittingHint="Speaking to remote attendees — release or press Spacebar to mute"
+                />
+              </div>
+            )}
+
+            {/* Collapsible WebRTC Diagnostics Drawer (T2.5) */}
+            {telemetryOpen && (
+              <div
+                id="host-telemetry-drawer"
+                aria-label="WebRTC Diagnostics"
+                className="flex flex-col gap-3 rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FFF8F0] p-4 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold text-[#161A2E]">WebRTC Audio Diagnostics</span>
+                  <span className="mr-pill mr-pill-cream text-[11px]">
+                    Wake Lock:{" "}
+                    <strong className="text-[#1E2A5E]">
+                      {wakeLockStatus === "active"
+                        ? "Active"
+                        : wakeLockStatus === "unsupported"
+                          ? "Unsupported"
+                          : "Inactive"}
+                    </strong>
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="rounded-xl border-2 border-[#161A2E] bg-white p-2.5">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#4A5070]">
+                      ICE Candidate
+                    </div>
+                    <div className="mt-1 font-mono text-sm font-bold text-[#161A2E]">
+                      {telemetry.localCandidateType}
+                      {telemetry.protocol ? ` (${telemetry.protocol.toUpperCase()})` : ""}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={approveDisabled || item.status !== "QUEUED"}
-                      onClick={() => void handleApprove(item.id)}
-                      className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
-                    >
-                      {approvingRequestId === item.id ? "Approving…" : "Approve"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isEnded || item.status !== "QUEUED"}
-                      onClick={() => void handleReject(item.id)}
-                      className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700 disabled:opacity-40"
-                    >
-                      Reject
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isEnded}
-                      onClick={() => void handleKick(item.participantId)}
-                      className="rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-200 hover:bg-red-500/20 disabled:opacity-40"
-                    >
-                      Kick
-                    </button>
+
+                  <div className="rounded-xl border-2 border-[#161A2E] bg-white p-2.5">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#4A5070]">
+                      ICE RTT (Transport)
+                    </div>
+                    <div className="mt-1 font-mono text-sm font-bold text-[#161A2E]">
+                      {telemetry.iceRttMs !== null ? `${telemetry.iceRttMs} ms` : "—"}
+                    </div>
                   </div>
+
+                  <div className="rounded-xl border-2 border-[#161A2E] bg-white p-2.5">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#4A5070]">
+                      Jitter
+                    </div>
+                    <div className="mt-1 font-mono text-sm font-bold text-[#161A2E]">
+                      {telemetry.jitterMs !== null ? `${telemetry.jitterMs} ms` : "—"}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border-2 border-[#161A2E] bg-white p-2.5">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#4A5070]">
+                      Packet Loss
+                    </div>
+                    <div className="mt-1 font-mono text-sm font-bold text-[#161A2E]">
+                      {telemetry.packetLossPct !== null ? `${telemetry.packetLossPct}%` : "—"}
+                    </div>
+                  </div>
+                </div>
+
+                <p className="text-[11px] font-semibold text-[#4A5070]">
+                  ICE RTT measures WebRTC transport round-trip only — it is not end-to-end
+                  phone-to-PA acoustic latency. Stats populate when a remote speaker track is live.
+                </p>
+              </div>
+            )}
+
+            {/* Collapsible Experimental DSP & Output Device Drawer (T2.2) */}
+            {dspDrawerOpen && (
+              <div
+                id="host-dsp-drawer"
+                className="flex flex-col gap-3 rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FFF8F0] p-4 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-col gap-0.5">
+                    <span className="font-extrabold text-[#161A2E]">
+                      Experimental Web Audio DSP &amp; Output Routing
+                    </span>
+                    <span className="text-[11px] font-semibold text-[#4A5070]">
+                      Experimental smoothing only — NOT a brick-wall hardware limiter and does not
+                      guarantee feedback immunity. Keep a physical mixer mute reachable.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={!dspConfig.dspEnabled}
+                    onClick={() => handleUpdateDsp({ dspEnabled: !dspConfig.dspEnabled })}
+                    className={`mr-btn mr-btn-sm px-3 py-1.5 text-xs ${
+                      !dspConfig.dspEnabled ? "mr-btn-cream" : "mr-btn-navy"
+                    }`}
+                  >
+                    {dspConfig.dspEnabled ? "Bypass DSP (Turn Off)" : "Bypass ON — Enable DSP"}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 border-t-2 border-dashed border-[#E6CDB8] pt-3 md:grid-cols-3">
+                  {/* 120 Hz High-Pass Filter */}
+                  <div className="flex flex-col gap-2 rounded-xl border-2 border-[#161A2E] bg-white p-3">
+                    <label className="flex items-center gap-2 font-bold text-[#161A2E]">
+                      <input
+                        type="checkbox"
+                        checked={dspConfig.hpfEnabled}
+                        disabled={!dspConfig.dspEnabled}
+                        onChange={(e) => handleUpdateDsp({ hpfEnabled: e.target.checked })}
+                        className="accent-[#1E2A5E]"
+                      />
+                      <span>High-Pass Filter ({dspConfig.hpfFrequencyHz} Hz)</span>
+                    </label>
+                    <input
+                      aria-label="High-Pass Filter Frequency"
+                      type="range"
+                      min={HPF_FREQ_MIN_HZ}
+                      max={HPF_FREQ_MAX_HZ}
+                      step={5}
+                      disabled={!dspConfig.dspEnabled || !dspConfig.hpfEnabled}
+                      value={dspConfig.hpfFrequencyHz}
+                      onChange={(e) => handleUpdateDsp({ hpfFrequencyHz: Number(e.target.value) })}
+                      className="w-full accent-[#1E2A5E] disabled:opacity-40"
+                    />
+                    <span className="text-[11px] font-semibold text-[#4A5070]">
+                      Reduces handling rumble (80–150 Hz, Q = 0.707).
+                    </span>
+                  </div>
+
+                  {/* Experimental Dynamics Compressor */}
+                  <div className="flex flex-col gap-2 rounded-xl border-2 border-[#161A2E] bg-white p-3">
+                    <label className="flex items-center gap-2 font-bold text-[#161A2E]">
+                      <input
+                        type="checkbox"
+                        checked={dspConfig.compressorEnabled}
+                        disabled={!dspConfig.dspEnabled}
+                        onChange={(e) => handleUpdateDsp({ compressorEnabled: e.target.checked })}
+                        className="accent-[#1E2A5E]"
+                      />
+                      <span>Experimental Compressor</span>
+                    </label>
+                    <span className="text-[11px] font-semibold text-[#4A5070]">
+                      Threshold -18 dB · Knee 12 dB · Ratio 12:1 · 3 ms attack. Not a brick-wall
+                      limiter.
+                    </span>
+                  </div>
+
+                  {/* Audio Output Device Picker (Chromium setSinkId) */}
+                  <div className="flex flex-col gap-2 rounded-xl border-2 border-[#161A2E] bg-white p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="host-output-device" className="font-bold text-[#161A2E]">
+                        Audio Output Device
+                      </label>
+                      {outputSelectionSupported && (
+                        <button
+                          type="button"
+                          onClick={() => void refreshOutputDevices()}
+                          className="text-[11px] font-extrabold text-[#1E2A5E] underline"
+                        >
+                          Refresh
+                        </button>
+                      )}
+                    </div>
+                    {outputSelectionSupported ? (
+                      <select
+                        id="host-output-device"
+                        value={selectedOutputId}
+                        onChange={(e) => void handleSelectOutputDevice(e.target.value)}
+                        className="rounded-xl border-2 border-[#161A2E] bg-[#FFF8F0] px-2.5 py-1.5 text-xs font-semibold text-[#161A2E]"
+                      >
+                        {outputDevices.length === 0 ? (
+                          <option value="">Default System Output</option>
+                        ) : (
+                          outputDevices.map((device) => (
+                            <option key={device.deviceId || "default"} value={device.deviceId}>
+                              {device.label}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    ) : (
+                      <p className="text-[11px] font-semibold text-[#4A5070]">
+                        Output device switching is supported on Chromium browsers in HTTPS; Safari
+                        and Firefox use your OS default output.
+                      </p>
+                    )}
+                    {outputNotice && (
+                      <p role="status" className="text-[11px] font-bold text-[#1E2A5E]">
+                        {outputNotice}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Active Speaker Stage Card */}
+        {!isEnded && (
+          <section
+            className={
+              isRevoking
+                ? "mr-card-peach p-5"
+                : activeSpeaker
+                  ? "mr-card-coral p-5"
+                  : "mr-card-navy p-5"
+            }
+          >
+            {isRevoking ? (
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <div className="mr-pill mr-pill-coral mb-2 text-xs uppercase">
+                    REVOKING — FAIL-CLOSED
+                  </div>
+                  <p className="text-sm font-bold text-[#161A2E]">
+                    Revoking mic permission… Mute physical mixer channel if needed, then retry Mute.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCut()}
+                  className="mr-btn mr-btn-navy w-full px-5 py-3 text-sm sm:w-auto"
+                >
+                  RETRY MUTE MIC (SPACEBAR)
+                </button>
+              </div>
+            ) : activeSpeaker ? (
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="mr-pill mr-pill-navy text-xs uppercase">
+                      <i className="mr-dot !bg-[#FF8066]" aria-hidden="true" />
+                      {activeSpeaker.trackLiveAt ? "ON AIR" : "WAITING FOR MIC"}
+                    </span>
+                    <span
+                      className="mr-pill mr-pill-cream font-mono text-xs"
+                      data-testid="speaker-countdown"
+                    >
+                      {activeSpeaker.trackLiveAt
+                        ? `Slot remaining: ${formatCountdown(activeSpeaker.slotDeadlineAt, nowMs)}`
+                        : `Arm grace: ${formatCountdown(activeSpeaker.armDeadlineAt, nowMs)}`}
+                    </span>
+                  </div>
+                  <div
+                    className="mr-display break-words text-3xl text-[#161A2E] sm:text-4xl"
+                    dir="auto"
+                  >
+                    {activeSpeaker.displayName}
+                    {activeSpeaker.seatLabel ? (
+                      <span className="ml-2 font-sans text-base font-bold normal-case text-[#161A2E]/80">
+                        • {activeSpeaker.seatLabel}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleCut()}
+                  className="mr-btn mr-btn-navy w-full px-6 py-4 text-base tracking-wide sm:w-auto"
+                >
+                  MUTE MIC (SPACEBAR)
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-[#FFF8F0]">
+                <span>Floor Open — Select a queued attendee to grant the mic</span>
+                <span className="mr-pill mr-pill-cream text-xs">
+                  Spacebar always mutes the active mic
+                </span>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Unified Moderation Queue (Split Voice & Text Columns) */}
+        <section className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          {/* Voice Queue */}
+          <div className="mr-card flex flex-col gap-3 p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="mr-display text-2xl text-[#161A2E]">
+                Voice Queue ({voiceQueue.length})
+              </h2>
+              <span className="text-xs font-bold text-[#4A5070]">Ordered by server sequence</span>
+            </div>
+
+            {voiceQueue.length === 0 ? (
+              <p className="py-6 text-center text-sm font-semibold text-[#4A5070]">
+                No raised hands yet.
+              </p>
+            ) : (
+              <ul className="flex flex-col">
+                {voiceQueue.map((item) => (
+                  <li
+                    key={item.id}
+                    className="mr-queue-row flex flex-wrap items-center justify-between gap-3 py-3"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      <div className="mr-avatar" aria-hidden="true">
+                        {getInitials(item.displayName)}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-xs font-bold text-[#4A5070]">
+                            #{item.sequenceNo}
+                          </span>
+                          <span className="truncate font-extrabold text-[#161A2E]" dir="auto">
+                            {item.displayName}
+                          </span>
+                          {item.seatLabel && (
+                            <span className="text-xs font-semibold text-[#4A5070]" dir="auto">
+                              ({item.seatLabel})
+                            </span>
+                          )}
+                          {item.status !== "QUEUED" && (
+                            <span className="mr-pill mr-pill-blue px-2 py-0 text-[10px]">
+                              {item.status}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={approveDisabled || item.status !== "QUEUED"}
+                        onClick={() => void handleApprove(item.id)}
+                        className="mr-btn mr-btn-navy mr-btn-sm px-3 py-1.5 text-xs"
+                      >
+                        {approvingRequestId === item.id ? "Approving…" : "Approve"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isEnded || item.status !== "QUEUED"}
+                        onClick={() => void handleReject(item.id)}
+                        className="mr-btn mr-btn-cream mr-btn-sm px-2.5 py-1.5 text-xs"
+                      >
+                        Reject
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isEnded}
+                        onClick={() => void handleKick(item.participantId)}
+                        className="mr-btn mr-btn-coral mr-btn-sm px-2.5 py-1.5 text-xs"
+                      >
+                        Kick
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {/* Text Questions Queue */}
+          <div className="mr-card flex flex-col gap-3 p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="mr-display text-2xl text-[#161A2E]">
+                Text Questions ({textQueue.length})
+              </h2>
+              {snapshot?.spotlightQuestion && (
+                <button
+                  type="button"
+                  onClick={() => void handleSpotlight(null)}
+                  className="mr-btn mr-btn-coral mr-btn-sm px-3 py-1 text-xs"
+                >
+                  Clear Spotlight
+                </button>
+              )}
+            </div>
+
+            {textQueue.length === 0 ? (
+              <p className="py-6 text-center text-sm font-semibold text-[#4A5070]">
+                No text questions yet.
+              </p>
+            ) : (
+              <ul className="flex flex-col">
+                {textQueue.map((item) => {
+                  const isSpotlighted = snapshot?.spotlightQuestion?.id === item.id;
+                  return (
+                    <li
+                      key={item.id}
+                      className={`mr-queue-row flex flex-col gap-2 py-3 ${
+                        isSpotlighted
+                          ? "my-1 rounded-2xl border-2 border-[#161A2E] bg-[#FBE4D2] px-3"
+                          : ""
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs text-[#4A5070]">
+                        <span dir="auto">
+                          #{item.sequenceNo} •{" "}
+                          <strong className="text-[#161A2E]">{item.displayName}</strong>
+                          {item.seatLabel ? ` (${item.seatLabel})` : ""}
+                        </span>
+                        {isSpotlighted && (
+                          <span className="mr-pill mr-pill-coral px-2 py-0 text-[10px]">
+                            SPOTLIGHT
+                          </span>
+                        )}
+                      </div>
+                      <p className="whitespace-pre-wrap text-sm font-semibold text-[#161A2E]" dir="auto">
+                        {item.textBody}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={isEnded}
+                          onClick={() => void handleSpotlight(isSpotlighted ? null : item.id)}
+                          className={`mr-btn mr-btn-sm px-3 py-1 text-xs ${
+                            isSpotlighted ? "mr-btn-coral" : "mr-btn-blue"
+                          }`}
+                        >
+                          {isSpotlighted ? "Unspotlight" : "Spotlight on Projector"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isEnded}
+                          onClick={() => void handleCompleteText(item.id)}
+                          className="mr-btn mr-btn-navy mr-btn-sm px-3 py-1 text-xs"
+                        >
+                          Mark Answered
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isEnded}
+                          onClick={() => void handleReject(item.id)}
+                          className="mr-btn mr-btn-cream mr-btn-sm px-3 py-1 text-xs"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </section>
+
+        {/* Interactive Host Keep-Awake & Tab-Discard Checklist (T2.5, docs/UI_SPEC.md & TDD §2.4) */}
+        <footer className="rounded-[20px] border-[2.5px] border-[#161A2E] bg-white px-4 py-3 text-xs text-[#161A2E] shadow-[4px_4px_0_#161A2E]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-extrabold text-[#161A2E]">Host Laptop Hygiene</span>
+              <span className="text-[11px] font-semibold text-[#4A5070]">
+                {hygieneChecked.filter(Boolean).length}/{HOST_HYGIENE_ITEMS.length} checked · Wake
+                Lock: {wakeLockStatus}
+              </span>
+            </div>
+            <button
+              type="button"
+              aria-expanded={hygieneOpen}
+              aria-controls="host-hygiene-checklist"
+              onClick={() => setHygieneOpen((open) => !open)}
+              className="mr-btn mr-btn-cream mr-btn-sm px-3 py-1 text-[11px]"
+            >
+              {hygieneOpen ? "Hide Keep-Awake Checklist ▴" : "Show Keep-Awake Checklist ▾"}
+            </button>
+          </div>
+
+          {hygieneOpen && (
+            <ul
+              id="host-hygiene-checklist"
+              className="mt-3 flex flex-col gap-2 border-t-2 border-dashed border-[#E6CDB8] pt-3"
+            >
+              {HOST_HYGIENE_ITEMS.map((item, idx) => (
+                <li key={item}>
+                  <label className="flex cursor-pointer items-start gap-2.5 font-semibold text-[#161A2E]">
+                    <input
+                      type="checkbox"
+                      checked={hygieneChecked[idx] ?? false}
+                      onChange={() =>
+                        setHygieneChecked((prev) => prev.map((v, i) => (i === idx ? !v : v)))
+                      }
+                      className="mt-0.5 accent-[#1E2A5E]"
+                    />
+                    <span className={hygieneChecked[idx] ? "text-[#4A5070] line-through" : ""}>
+                      {item}
+                    </span>
+                  </label>
                 </li>
               ))}
             </ul>
           )}
-        </div>
-
-        {/* Text Questions Queue */}
-        <div className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900/80 p-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-white">
-              Text Questions ({textQueue.length})
-            </h2>
-            {snapshot?.spotlightQuestion && (
-              <button
-                type="button"
-                onClick={() => void handleSpotlight(null)}
-                className="text-xs font-medium text-amber-300 hover:underline"
-              >
-                Clear Spotlight
-              </button>
-            )}
-          </div>
-
-          {textQueue.length === 0 ? (
-            <p className="py-6 text-center text-sm text-slate-500">No text questions yet.</p>
-          ) : (
-            <ul className="flex flex-col gap-2.5">
-              {textQueue.map((item) => {
-                const isSpotlighted = snapshot?.spotlightQuestion?.id === item.id;
-                return (
-                  <li
-                    key={item.id}
-                    className={`flex flex-col gap-2 rounded-lg border p-3 ${
-                      isSpotlighted
-                        ? "border-amber-400/60 bg-amber-950/30"
-                        : "border-slate-800 bg-slate-950/70"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
-                      <span dir="auto">
-                        #{item.sequenceNo} •{" "}
-                        <strong className="text-slate-200">{item.displayName}</strong>
-                        {item.seatLabel ? ` (${item.seatLabel})` : ""}
-                      </span>
-                      {isSpotlighted && (
-                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
-                          SPOTLIGHT
-                        </span>
-                      )}
-                    </div>
-                    <p className="whitespace-pre-wrap text-sm text-slate-100" dir="auto">
-                      {item.textBody}
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        disabled={isEnded}
-                        onClick={() => void handleSpotlight(isSpotlighted ? null : item.id)}
-                        className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-40"
-                      >
-                        {isSpotlighted ? "Unspotlight" : "Spotlight on Projector"}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isEnded}
-                        onClick={() => void handleCompleteText(item.id)}
-                        className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-40"
-                      >
-                        Mark Answered
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isEnded}
-                        onClick={() => void handleReject(item.id)}
-                        className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-700 disabled:opacity-40"
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      </section>
-
-      {/* Interactive Host Keep-Awake & Tab-Discard Checklist (T2.5, docs/UI_SPEC.md & TDD §2.4) */}
-      <footer className="rounded-xl border border-slate-800/80 bg-slate-900/50 px-4 py-3 text-xs text-slate-300">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
-            <span className="font-semibold text-slate-200">Host Laptop Hygiene</span>
-            <span className="text-[11px] text-slate-400">
-              {hygieneChecked.filter(Boolean).length}/{HOST_HYGIENE_ITEMS.length} checked · Wake
-              Lock: {wakeLockStatus}
-            </span>
-          </div>
-          <button
-            type="button"
-            aria-expanded={hygieneOpen}
-            aria-controls="host-hygiene-checklist"
-            onClick={() => setHygieneOpen((open) => !open)}
-            className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
-          >
-            {hygieneOpen ? "Hide Keep-Awake Checklist ▴" : "Show Keep-Awake Checklist ▾"}
-          </button>
-        </div>
-
-        {hygieneOpen && (
-          <ul id="host-hygiene-checklist" className="mt-3 flex flex-col gap-2 border-t border-slate-800 pt-3">
-            {HOST_HYGIENE_ITEMS.map((item, idx) => (
-              <li key={item}>
-                <label className="flex cursor-pointer items-start gap-2.5 text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={hygieneChecked[idx] ?? false}
-                    onChange={() =>
-                      setHygieneChecked((prev) => prev.map((v, i) => (i === idx ? !v : v)))
-                    }
-                    className="mt-0.5 accent-emerald-400"
-                  />
-                  <span className={hygieneChecked[idx] ? "text-slate-500 line-through" : ""}>
-                    {item}
-                  </span>
-                </label>
-              </li>
-            ))}
-          </ul>
-        )}
-      </footer>
-    </main>
+        </footer>
+      </main>
+    </div>
   );
 }
