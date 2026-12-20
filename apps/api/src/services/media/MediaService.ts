@@ -1,3 +1,4 @@
+import { MEDIA_IDENTITY_PREFIXES } from "@micrelay/contracts";
 import {
   AccessToken,
   RoomServiceClient,
@@ -122,7 +123,7 @@ export interface LiveKitMediaServiceConfig {
  * Derives the deterministic LiveKit identity for a room's host.
  */
 export function hostMediaIdentity(roomId: string): string {
-  return `host_${roomId.replace(/-/g, "").slice(0, 12)}`;
+  return `${MEDIA_IDENTITY_PREFIXES.HOST}${roomId.replace(/-/g, "").slice(0, 12)}`;
 }
 
 /**
@@ -140,7 +141,7 @@ export function listenerMediaIdentity(participantLivekitIdentity: string): strin
       }
     );
   }
-  return `listener_${cleanIdentity}`;
+  return `${MEDIA_IDENTITY_PREFIXES.LISTENER}${cleanIdentity}`;
 }
 
 /**

@@ -1,3 +1,4 @@
+import { MEDIA_IDENTITY_PREFIXES } from "@micrelay/contracts";
 import {
   ConnectionState,
   Room,
@@ -78,7 +79,40 @@ function mapConnectionState(state: ConnectionState): HostConnectionState {
 }
 
 function isHostIdentity(identity: string): boolean {
-  return identity.startsWith("host_");
+  return identity.startsWith(MEDIA_IDENTITY_PREFIXES.HOST);
+}
+
+/**
+ * Best-effort synchronous audio playback unlock called directly inside a user tap/click
+ * handler BEFORE any async `fetch()` or `room.connect()` awaits so iOS Safari and strict
+ * mobile browsers preserve audio playback activation for remote Host Talkback tracks.
+ */
+export function primeAudioPlaybackForGesture(): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    const AudioCtx =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (typeof AudioCtx === "function") {
+      const ctx = new AudioCtx();
+      if (ctx.state === "suspended") {
+        void ctx
+          .resume()
+          .then(() => ctx.close())
+          .catch(() => ctx.close().catch(() => undefined));
+      } else {
+        void ctx.close().catch(() => undefined);
+      }
+    }
+  } catch {
+    // Best-effort only; never blocks connecting audio.
+  }
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === "AbortError";
 }
 
 interface HostAudioSubscriptionCallbacks {
@@ -142,6 +176,20 @@ function attachHostAudioSubscription(
     setSpeaking(false);
   };
 
+  const attemptHostElementPlay = (el: HTMLAudioElement) => {
+    void Promise.resolve(el.play())
+      .then(() => {
+        callbacks.onAudioPlaybackBlocked?.(false);
+      })
+      .catch((err: unknown) => {
+        // Ignore AbortError when a concurrent play() from track.attach() is already in flight.
+        if (isAbortError(err)) {
+          return;
+        }
+        callbacks.onAudioPlaybackBlocked?.(true);
+      });
+  };
+
   const subscribeIfHostAudio = (
     publication: RemoteTrackPublication,
     participant: RemoteParticipant
@@ -162,7 +210,7 @@ function attachHostAudioSubscription(
       if (!isHostIdentity(participant.identity)) {
         continue;
       }
-      for (const publication of participant.audioTrackPublications.values()) {
+      for (const publication of participant.trackPublications.values()) {
         subscribeIfHostAudio(publication, participant);
       }
     }
@@ -172,7 +220,7 @@ function attachHostAudioSubscription(
     if (!isHostIdentity(participant.identity)) {
       return;
     }
-    for (const publication of participant.audioTrackPublications.values()) {
+    for (const publication of participant.trackPublications.values()) {
       subscribeIfHostAudio(publication, participant);
     }
   };
@@ -182,6 +230,14 @@ function attachHostAudioSubscription(
     participant: RemoteParticipant
   ) => {
     subscribeIfHostAudio(publication, participant);
+  };
+
+  const handleReconnected = () => {
+    subscribeExistingHostTracks();
+    void room.startAudio().catch(() => undefined);
+    if (hostAudioEl && hostAudioEl.paused) {
+      attemptHostElementPlay(hostAudioEl);
+    }
   };
 
   const handleTrackSubscribed = (
@@ -198,21 +254,24 @@ function attachHostAudioSubscription(
 
     hostAudioTrack = track;
     if (typeof document !== "undefined") {
-      const el = document.createElement("audio");
+      const el = document.createElement("audio") as HTMLAudioElement & {
+        playsInline?: boolean;
+      };
       el.autoplay = true;
+      el.muted = false;
+      el.volume = 1;
+      el.playsInline = true;
       el.setAttribute("playsinline", "true");
-      el.style.display = "none";
+      // Visually hidden offscreen rather than `display: none` so WebKit/iOS Safari never suspends it.
+      el.style.position = "fixed";
+      el.style.width = "1px";
+      el.style.height = "1px";
+      el.style.opacity = "0";
+      el.style.pointerEvents = "none";
       document.body.appendChild(el);
       track.attach(el);
       hostAudioEl = el;
-
-      void Promise.resolve(el.play())
-        .then(() => {
-          callbacks.onAudioPlaybackBlocked?.(false);
-        })
-        .catch(() => {
-          callbacks.onAudioPlaybackBlocked?.(true);
-        });
+      attemptHostElementPlay(el);
     }
 
     setSpeaking(!publication.isMuted);
@@ -241,6 +300,10 @@ function attachHostAudioSubscription(
       return;
     }
     setSpeaking(true);
+    // Rescue playback if mobile Safari/Chrome paused the element while the host track was muted.
+    if (hostAudioEl && hostAudioEl.paused) {
+      attemptHostElementPlay(hostAudioEl);
+    }
   };
 
   const handleParticipantDisconnected = (participant: RemoteParticipant) => {
@@ -265,6 +328,7 @@ function attachHostAudioSubscription(
   room.on(RoomEvent.TrackMuted, handleTrackMuted);
   room.on(RoomEvent.TrackUnmuted, handleTrackUnmuted);
   room.on(RoomEvent.ParticipantDisconnected, handleParticipantDisconnected);
+  room.on(RoomEvent.Reconnected, handleReconnected);
   room.on(RoomEvent.AudioPlaybackStatusChanged, handleAudioPlaybackStatusChanged);
 
   return {
@@ -273,10 +337,14 @@ function attachHostAudioSubscription(
       await room.startAudio().catch(() => undefined);
       if (hostAudioEl) {
         try {
+          hostAudioEl.muted = false;
+          hostAudioEl.volume = 1;
           await hostAudioEl.play();
           callbacks.onAudioPlaybackBlocked?.(false);
-        } catch {
-          callbacks.onAudioPlaybackBlocked?.(true);
+        } catch (err) {
+          if (!isAbortError(err)) {
+            callbacks.onAudioPlaybackBlocked?.(true);
+          }
         }
       } else {
         callbacks.onAudioPlaybackBlocked?.(false);
@@ -290,6 +358,7 @@ function attachHostAudioSubscription(
       room.off(RoomEvent.TrackMuted, handleTrackMuted);
       room.off(RoomEvent.TrackUnmuted, handleTrackUnmuted);
       room.off(RoomEvent.ParticipantDisconnected, handleParticipantDisconnected);
+      room.off(RoomEvent.Reconnected, handleReconnected);
       room.off(RoomEvent.AudioPlaybackStatusChanged, handleAudioPlaybackStatusChanged);
       detachHostAudioElement();
     },
@@ -572,6 +641,7 @@ export async function connectSpeakerPublisher(
       autoSubscribe: false,
       ...(options.forceRelay ? { rtcConfig: { iceTransportPolicy: "relay" } } : {}),
     });
+    void room.startAudio().catch(() => undefined);
     hostAudioSub.subscribeExistingHostTracks();
     await room.localParticipant.publishTrack(localTrack, {
       source: Track.Source.Microphone,
@@ -675,6 +745,7 @@ export async function connectAttendeeListener(
       autoSubscribe: false,
       ...(options.forceRelay ? { rtcConfig: { iceTransportPolicy: "relay" } } : {}),
     });
+    void room.startAudio().catch(() => undefined);
     hostAudioSub.subscribeExistingHostTracks();
     options.onConnectionStateChanged?.("connected");
   } catch (err) {

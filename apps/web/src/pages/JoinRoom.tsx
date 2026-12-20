@@ -12,6 +12,7 @@ import type { IceDiagnostics } from "../lib/audioConstraints.js";
 import {
   connectAttendeeListener,
   connectSpeakerPublisher,
+  primeAudioPlaybackForGesture,
   type AttendeeListenerConnection,
   type ConnectAttendeeListenerOptions,
   type ConnectSpeakerPublisherOptions,
@@ -175,6 +176,9 @@ export function JoinRoom({
   const speakerRoomRef = useRef<SpeakerRoomConnection | null>(null);
   const listenerRoomRef = useRef<AttendeeListenerConnection | null>(null);
   const listenerGenerationRef = useRef(0);
+  const wantsRemoteListenRef = useRef(false);
+  const roomIdRef = useRef<string | null>(null);
+  const roomEndedRef = useRef(false);
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const activeGrantRef = useRef<ActiveSpeakerGrant | null>(null);
   const grantGenerationRef = useRef(0);
@@ -182,6 +186,8 @@ export function JoinRoom({
 
   activeGrantRef.current = activeGrant;
   participantRef.current = participant;
+  roomIdRef.current = roomInfo?.roomId ?? null;
+  roomEndedRef.current = roomEnded;
 
   const releaseWakeLock = useCallback(async () => {
     const sentinel = wakeLockRef.current;
@@ -229,9 +235,14 @@ export function JoinRoom({
   /**
    * Immediately tears down any opt-in receive-only host audio listener session.
    * Awaited before arming as active speaker so host audio never double-plays.
+   * Pass `{ keepPreference: true }` during speaker handoff so remote listening
+   * resumes automatically after the attendee finishes speaking.
    */
-  const teardownListenerMedia = useCallback(async () => {
+  const teardownListenerMedia = useCallback(async (opts?: { keepPreference?: boolean }) => {
     listenerGenerationRef.current += 1;
+    if (!opts?.keepPreference) {
+      wantsRemoteListenRef.current = false;
+    }
 
     if (mountedRef.current) {
       setRemoteListenEnabled(false);
@@ -248,6 +259,103 @@ export function JoinRoom({
       await listener.disconnect().catch(() => undefined);
     }
   }, []);
+
+  /**
+   * Connects the opt-in receive-only remote listener (used both on user tap and when
+   * resuming after a speaking turn finishes so the attendee hears the host's reply).
+   */
+  const connectRemoteListener = useCallback(async () => {
+    const currentRoomId = roomIdRef.current;
+    const currentParticipant = participantRef.current;
+    if (!currentRoomId || !currentParticipant || roomEndedRef.current) return;
+    if (!apiClient.issueListenerMediaToken) {
+      if (mountedRef.current) {
+        setErrorMessage("Remote host audio is unavailable.");
+      }
+      return;
+    }
+    if (listenerRoomRef.current !== null || speakerRoomRef.current !== null) return;
+
+    const myGen = listenerGenerationRef.current + 1;
+    listenerGenerationRef.current = myGen;
+    if (mountedRef.current) {
+      setRemoteListenConnecting(true);
+      setErrorMessage(null);
+    }
+
+    try {
+      const grant = await apiClient.issueListenerMediaToken(
+        currentRoomId,
+        currentParticipant.participantToken
+      );
+      if (
+        !mountedRef.current ||
+        listenerGenerationRef.current !== myGen ||
+        roomEndedRef.current ||
+        speakerRoomRef.current !== null
+      ) {
+        return;
+      }
+
+      const conn = await connectListenerAudio({
+        livekitUrl: grant.livekitUrl,
+        token: grant.token,
+        ...(forceRelay ? { forceRelay: true } : {}),
+        onHostSpeakingChange: (speaking) => {
+          if (mountedRef.current && listenerGenerationRef.current === myGen) {
+            setHostSpeaking(speaking);
+          }
+        },
+        onAudioPlaybackBlocked: (blocked) => {
+          if (mountedRef.current && listenerGenerationRef.current === myGen) {
+            setAudioPlaybackBlocked(blocked);
+          }
+        },
+        onDisconnected: () => {
+          if (listenerGenerationRef.current !== myGen) return;
+          listenerRoomRef.current = null;
+          if (mountedRef.current) {
+            setRemoteListenEnabled(false);
+            setHostSpeaking(false);
+            setAudioPlaybackBlocked(false);
+          }
+        },
+      });
+
+      if (
+        !mountedRef.current ||
+        listenerGenerationRef.current !== myGen ||
+        roomEndedRef.current ||
+        speakerRoomRef.current !== null
+      ) {
+        await conn.disconnect().catch(() => undefined);
+        return;
+      }
+
+      listenerRoomRef.current = conn;
+      setRemoteListenEnabled(true);
+    } catch (err) {
+      if (!mountedRef.current || listenerGenerationRef.current !== myGen) {
+        return;
+      }
+      if (err instanceof ApiClientError && err.code === "PARTICIPANT_REMOVED") {
+        wantsRemoteListenRef.current = false;
+        void teardownListenerMedia();
+        clearParticipantSession(currentRoomId);
+        setParticipant(null);
+        setSnapshot(null);
+        setNoticeMessage("You were removed from the room by the host.");
+        return;
+      }
+      setErrorMessage(
+        err instanceof Error ? err.message : "Unable to connect remote host audio."
+      );
+    } finally {
+      if (mountedRef.current && listenerGenerationRef.current === myGen) {
+        setRemoteListenConnecting(false);
+      }
+    }
+  }, [apiClient, connectListenerAudio, forceRelay, teardownListenerMedia]);
 
   /**
    * Immediately invalidates any in-flight or active speaker media session,
@@ -551,8 +659,16 @@ export function JoinRoom({
         );
 
         if (ev.participantId === myParticipantId) {
-          void teardownSpeakerMedia();
           setNoticeMessage(describeEndReason(ev.endReason));
+          const shouldResumeListener =
+            wantsRemoteListenRef.current &&
+            ev.endReason !== "ROOM_ENDED" &&
+            ev.endReason !== "PARTICIPANT_REMOVED";
+          void teardownSpeakerMedia().then(() => {
+            if (shouldResumeListener && mountedRef.current && !roomEndedRef.current) {
+              void connectRemoteListener();
+            }
+          });
         }
       },
       onSpotlightUpdated: (spotlightQuestion, version) => {
@@ -615,7 +731,7 @@ export function JoinRoom({
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [connectSocket, handleTerminalRoomEnd, participant, roomEnded, roomInfo?.roomId, teardownListenerMedia, teardownSpeakerMedia]);
+  }, [connectRemoteListener, connectSocket, handleTerminalRoomEnd, participant, roomEnded, roomInfo?.roomId, teardownListenerMedia, teardownSpeakerMedia]);
 
   const handleJoinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -750,81 +866,13 @@ export function JoinRoom({
     }
 
     if (!roomInfo || !participant || roomEnded || turnPhase !== "IDLE") return;
-    if (!apiClient.issueListenerMediaToken) {
-      setErrorMessage("Remote host audio is unavailable.");
-      return;
-    }
-
-    const myGen = listenerGenerationRef.current + 1;
-    listenerGenerationRef.current = myGen;
-    setRemoteListenConnecting(true);
-    setErrorMessage(null);
-
-    try {
-      const grant = await apiClient.issueListenerMediaToken(
-        roomInfo.roomId,
-        participant.participantToken
-      );
-      if (!mountedRef.current || listenerGenerationRef.current !== myGen) {
-        return;
-      }
-
-      const conn = await connectListenerAudio({
-        livekitUrl: grant.livekitUrl,
-        token: grant.token,
-        ...(forceRelay ? { forceRelay: true } : {}),
-        onHostSpeakingChange: (speaking) => {
-          if (mountedRef.current && listenerGenerationRef.current === myGen) {
-            setHostSpeaking(speaking);
-          }
-        },
-        onAudioPlaybackBlocked: (blocked) => {
-          if (mountedRef.current && listenerGenerationRef.current === myGen) {
-            setAudioPlaybackBlocked(blocked);
-          }
-        },
-        onDisconnected: () => {
-          if (listenerGenerationRef.current !== myGen) return;
-          listenerRoomRef.current = null;
-          if (mountedRef.current) {
-            setRemoteListenEnabled(false);
-            setHostSpeaking(false);
-            setAudioPlaybackBlocked(false);
-          }
-        },
-      });
-
-      if (!mountedRef.current || listenerGenerationRef.current !== myGen) {
-        await conn.disconnect().catch(() => undefined);
-        return;
-      }
-
-      listenerRoomRef.current = conn;
-      setRemoteListenEnabled(true);
-    } catch (err) {
-      if (!mountedRef.current || listenerGenerationRef.current !== myGen) {
-        return;
-      }
-      if (err instanceof ApiClientError && err.code === "PARTICIPANT_REMOVED") {
-        void teardownListenerMedia();
-        void teardownSpeakerMedia();
-        clearParticipantSession(roomInfo.roomId);
-        setParticipant(null);
-        setSnapshot(null);
-        setNoticeMessage("You were removed from the room by the host.");
-        return;
-      }
-      setErrorMessage(
-        err instanceof Error ? err.message : "Unable to connect remote host audio."
-      );
-    } finally {
-      if (mountedRef.current && listenerGenerationRef.current === myGen) {
-        setRemoteListenConnecting(false);
-      }
-    }
+    primeAudioPlaybackForGesture();
+    wantsRemoteListenRef.current = true;
+    await connectRemoteListener();
   };
 
   const handleUnlockHostAudio = async () => {
+    primeAudioPlaybackForGesture();
     const speaker = speakerRoomRef.current;
     if (speaker?.unlockHostAudio) {
       await speaker.unlockHostAudio().catch(() => undefined);
@@ -840,6 +888,8 @@ export function JoinRoom({
     const grant = activeGrantRef.current;
     if (!grant || turnPhase === "ARMING" || turnPhase === "ARMED") return;
 
+    primeAudioPlaybackForGesture();
+
     const myGeneration = grantGenerationRef.current;
     const mySessionId = grant.sessionId;
 
@@ -849,10 +899,11 @@ export function JoinRoom({
 
     // Safeguard: cleanly await opt-in remote listener teardown BEFORE connecting speaker session
     // so host audio never double-plays across two simultaneous LiveKit rooms.
+    // Preserves `wantsRemoteListenRef` so remote listening resumes after the turn ends.
     // Skip awaiting when no listener is active/connecting to preserve iOS Safari's synchronous
     // user-gesture stack for getUserMedia().
     if (listenerRoomRef.current !== null || remoteListenConnecting) {
-      await teardownListenerMedia();
+      await teardownListenerMedia({ keepPreference: true });
       if (
         !mountedRef.current ||
         grantGenerationRef.current !== myGeneration ||
@@ -968,6 +1019,9 @@ export function JoinRoom({
       if (mountedRef.current) {
         setSnapshot(nextSnap);
         setNoticeMessage("You finished speaking. Thanks for your question!");
+        if (wantsRemoteListenRef.current && nextSnap.status !== "ENDED") {
+          void connectRemoteListener();
+        }
       }
     } catch (err) {
       if (!mountedRef.current) return;

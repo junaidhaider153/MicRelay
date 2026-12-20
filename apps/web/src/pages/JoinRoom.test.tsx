@@ -1105,6 +1105,17 @@ describe("JoinRoom mobile attendee view (T1.9)", () => {
     await waitFor(() => {
       expect(mockSpeaker.disconnect).toHaveBeenCalledTimes(1);
       expect(screen.queryByTestId("host-speaking-indicator")).toBeNull();
+      // Opt-in remote listener resumes automatically after speaker turn ends so attendee hears host's reply!
+      expect(connectListenerAudio).toHaveBeenCalledTimes(2);
+    });
+
+    // Room ended -> permanently tears down listener too without reconnecting
+    act(() => {
+      capturedSocketCbs!.onRoomEnded?.(6);
+    });
+    await waitFor(() => {
+      expect(disconnectListener).toHaveBeenCalledTimes(2);
+      expect(screen.getByText(/This room has ended/i)).toBeTruthy();
     });
   });
 });

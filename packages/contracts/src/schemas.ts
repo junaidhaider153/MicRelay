@@ -19,6 +19,12 @@ export const TOKEN_AUDIENCES = {
   PARTICIPANT: "micrelay:participant",
 } as const;
 
+/** Shared LiveKit identity prefixes so API token grants and Web subscriber filters never drift. */
+export const MEDIA_IDENTITY_PREFIXES = {
+  HOST: "host_",
+  LISTENER: "listener_",
+} as const;
+
 // Strip control chars, zero-width chars and bidi override/isolate marks (anti-spoofing), normalize to NFC.
 const INLINE_JUNK = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 const MULTILINE_JUNK = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;

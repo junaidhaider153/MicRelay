@@ -1,3 +1,4 @@
+import { MEDIA_IDENTITY_PREFIXES } from "@micrelay/contracts";
 import express, { Router } from "express";
 import type { Logger } from "pino";
 import type { PrismaClient } from "../generated/prisma/client.js";
@@ -109,8 +110,8 @@ export function createWebhooksRouter({
         }
       } else if (verified.event === "participant_joined") {
         let isAuthorizedListener = false;
-        if (participantIdentity?.startsWith("listener_")) {
-          const baseIdentity = participantIdentity.slice("listener_".length);
+        if (participantIdentity?.startsWith(MEDIA_IDENTITY_PREFIXES.LISTENER)) {
+          const baseIdentity = participantIdentity.slice(MEDIA_IDENTITY_PREFIXES.LISTENER.length);
           if (baseIdentity.length > 0) {
             const listenerRow = await prisma.participant.findFirst({
               where: {
