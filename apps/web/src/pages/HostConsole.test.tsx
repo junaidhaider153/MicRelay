@@ -160,6 +160,7 @@ interface FakeEngineSpies {
   detachRemoteTrack: ReturnType<typeof vi.fn>;
   setMasterGain: ReturnType<typeof vi.fn>;
   setMuted: ReturnType<typeof vi.fn>;
+  resumeIfSuspended: ReturnType<typeof vi.fn>;
   setDspConfig: ReturnType<typeof vi.fn<(partial: Partial<HostDspConfig>) => HostDspConfig>>;
   isOutputSelectionSupported: ReturnType<typeof vi.fn<() => boolean>>;
   listAudioOutputDevices: ReturnType<typeof vi.fn<() => Promise<AudioOutputDevice[]>>>;
@@ -180,6 +181,7 @@ function createFakeEngine(opts?: {
   const detachRemoteTrack = vi.fn();
   const setMasterGain = vi.fn();
   const setMuted = vi.fn();
+  const resumeIfSuspended = vi.fn();
   const setDspConfig = vi.fn<(partial: Partial<HostDspConfig>) => HostDspConfig>((partial) => {
     currentDsp = { ...currentDsp, ...partial };
     return { ...currentDsp };
@@ -201,6 +203,7 @@ function createFakeEngine(opts?: {
     detachRemoteTrack,
     setMasterGain,
     setMuted,
+    resumeIfSuspended,
     setDspConfig,
     isOutputSelectionSupported,
     listAudioOutputDevices,
@@ -215,6 +218,7 @@ function createFakeEngine(opts?: {
     detachRemoteTrack,
     setMasterGain,
     setMuted,
+    resumeIfSuspended,
     setDspConfig,
     isOutputSelectionSupported,
     listAudioOutputDevices,
@@ -1193,14 +1197,17 @@ describe("HostConsole (T1.8)", () => {
     const disableTalkback = vi.fn().mockResolvedValue(undefined);
     const disconnectHost = vi.fn().mockResolvedValue(undefined);
 
+    let capturedHostAudioOpts: ConnectHostReceiveOnlyOptions | null = null;
     const connectHostAudio = vi.fn(
-      (): Promise<HostRoomConnection> =>
-        Promise.resolve({
+      (opts: ConnectHostReceiveOnlyOptions): Promise<HostRoomConnection> => {
+        capturedHostAudioOpts = opts;
+        return Promise.resolve({
           enableTalkback,
           setHostTransmitting,
           disableTalkback,
           disconnect: disconnectHost,
-        })
+        });
+      }
     );
     const connectSocket = vi.fn(
       (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
@@ -1264,10 +1271,22 @@ describe("HostConsole (T1.8)", () => {
     expect(setHostTransmitting).toHaveBeenLastCalledWith(true);
     expect(fakeEngine.setMuted).toHaveBeenLastCalledWith(true);
 
-    // Release -> stops transmitting and restores unmuted local playback
+    // Release -> stops transmitting and restores unmuted local playback + resumes AudioContext
     fireEvent.pointerUp(pttBtn, { pointerId: 1 });
     expect(setHostTransmitting).toHaveBeenLastCalledWith(false);
     expect(fakeEngine.setMuted).toHaveBeenLastCalledWith(false);
+    expect(fakeEngine.resumeIfSuspended).toHaveBeenCalled();
+
+    // While Talkback is enabled (idle/muted), incoming attendee audio still attaches cleanly to HostAudioEngine
+    const fakeAttendeeTrack = { id: "attendee-track-1" } as MediaStreamTrack;
+    act(() => {
+      capturedHostAudioOpts?.onAudioTrackSubscribed({
+        mediaStreamTrack: fakeAttendeeTrack,
+        participantIdentity: "p_attendee.session1",
+        trackSid: "TR_ATT_1",
+      });
+    });
+    expect(fakeEngine.attachRemoteTrack).toHaveBeenCalledWith(fakeAttendeeTrack);
 
     // Hold again -> window.blur immediately releases talkback
     fireEvent.pointerDown(pttBtn, { pointerId: 2, button: 0, pointerType: "mouse" });

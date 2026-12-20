@@ -97,4 +97,31 @@ describe("HoldToTalkButton", () => {
     fireEvent.blur(window);
     expect(onTransmitChange).toHaveBeenCalledTimes(callCountAfterHidden);
   });
+
+  it("ignores premature lostPointerCapture during touch holds and supports touchstart/touchend fallback", () => {
+    const onTransmitChange = vi.fn();
+    render(<HoldToTalkButton isTransmitting={false} onTransmitChange={onTransmitChange} />);
+
+    const button = screen.getByRole("button");
+
+    // Touch hold starts -> premature lostPointerCapture on touch must NOT cancel hold
+    fireEvent.pointerDown(button, { pointerId: 7, pointerType: "touch", button: 0 });
+    expect(onTransmitChange).toHaveBeenLastCalledWith(true);
+    fireEvent.lostPointerCapture(button, { pointerId: 7, pointerType: "touch" });
+    expect(onTransmitChange).toHaveBeenCalledTimes(1);
+
+    // Releasing touch ends transmit cleanly
+    fireEvent.pointerUp(button, { pointerId: 7, pointerType: "touch" });
+    expect(onTransmitChange).toHaveBeenLastCalledWith(false);
+    expect(onTransmitChange).toHaveBeenCalledTimes(2);
+
+    // Pure touchstart -> touchend fallback (without pointerdown) transmits & releases cleanly
+    const ts = new Event("touchstart", { bubbles: true, cancelable: true });
+    button.dispatchEvent(ts);
+    expect(ts.defaultPrevented).toBe(true);
+    expect(onTransmitChange).toHaveBeenLastCalledWith(true);
+
+    button.dispatchEvent(new Event("touchend", { bubbles: true }));
+    expect(onTransmitChange).toHaveBeenLastCalledWith(false);
+  });
 });

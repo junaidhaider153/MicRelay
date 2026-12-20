@@ -888,8 +888,6 @@ export function JoinRoom({
     const grant = activeGrantRef.current;
     if (!grant || turnPhase === "ARMING" || turnPhase === "ARMED") return;
 
-    primeAudioPlaybackForGesture();
-
     const myGeneration = grantGenerationRef.current;
     const mySessionId = grant.sessionId;
 
@@ -1083,7 +1081,7 @@ export function JoinRoom({
 
   if (loadingRoom) {
     return (
-      <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-4 px-5 py-8">
+      <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center gap-4 overflow-x-clip px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))]">
         <p className="text-center text-sm text-slate-300">Loading room {normalizedCode}…</p>
       </main>
     );
@@ -1091,7 +1089,7 @@ export function JoinRoom({
 
   if (!roomInfo) {
     return (
-      <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-4 px-5 py-8">
+      <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center gap-4 overflow-x-clip px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))]">
         <h1 className="text-2xl font-bold text-white">Room Not Found</h1>
         <p className="text-sm text-slate-300">
           {errorMessage ?? `Could not find room code ${normalizedCode}.`}
@@ -1103,7 +1101,7 @@ export function JoinRoom({
   // Terminal Room Ended screen (no rejoin, no reconnect)
   if (isEnded) {
     return (
-      <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-4 px-5 py-8 text-center">
+      <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center gap-4 overflow-x-clip px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))] text-center">
         <span
           data-testid="connection-pill"
           className="mx-auto rounded-full bg-slate-700 px-3 py-1 text-xs font-bold text-slate-200"
@@ -1127,7 +1125,7 @@ export function JoinRoom({
   // Step 1 — Join Card (no participant token yet)
   if (!participant) {
     return (
-      <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-5 px-5 py-8">
+      <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center gap-4 overflow-x-clip px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))] sm:gap-5 sm:px-5 sm:py-8">
         <header className="flex flex-col gap-1">
           <span className="font-mono text-xs uppercase tracking-widest text-emerald-400">
             Room {roomInfo.publicCode}
@@ -1228,9 +1226,9 @@ export function JoinRoom({
       : null;
 
   return (
-    <main className="mx-auto flex min-h-dvh max-w-md flex-col gap-4 px-4 py-5 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-3 overflow-x-clip px-3.5 py-3.5 pb-[max(2rem,env(safe-area-inset-bottom))] sm:gap-4 sm:px-4 sm:py-5">
       {/* Header & Connection State Pill */}
-      <header className="flex items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/90 px-4 py-3">
+      <header className="flex items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/90 px-3.5 py-2.5 sm:px-4 sm:py-3">
         <div className="min-w-0">
           <h1 className="truncate text-base font-bold text-white" dir="auto">
             {snapshot?.title ?? roomInfo.title}
@@ -1288,13 +1286,13 @@ export function JoinRoom({
       )}
 
       {!isEnded && audioPlaybackBlocked && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/50 bg-amber-950/60 px-4 py-3 text-xs text-amber-100">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-500/50 bg-amber-950/60 px-3.5 py-2.5 text-xs text-amber-100">
           <span>Browser blocked audio autoplay for host reply.</span>
           <button
             type="button"
             data-testid="unlock-host-audio"
             onClick={() => void handleUnlockHostAudio()}
-            className="shrink-0 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-300"
+            className="w-full shrink-0 rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-amber-300 sm:w-auto sm:py-1.5"
           >
             Tap to Hear Host
           </button>
@@ -1336,8 +1334,8 @@ export function JoinRoom({
         </section>
       ) : turnPhase === "APPROVED_READY" || turnPhase === "ARMING" ? (
         /* Step 3a — Approved: Enable Mic Gesture */
-        <section className="flex flex-col gap-4 rounded-2xl border-2 border-emerald-400 bg-emerald-950/40 p-5">
-          <div className="flex items-center justify-between gap-2">
+        <section className="flex flex-col gap-3 rounded-2xl border-2 border-emerald-400 bg-emerald-950/40 p-4 sm:gap-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="rounded-full bg-emerald-500 px-2.5 py-0.5 text-xs font-bold uppercase text-slate-950">
               Host approved your turn
             </span>
@@ -1347,8 +1345,8 @@ export function JoinRoom({
           </div>
 
           <div>
-            <h2 className="text-xl font-bold text-white">Allow browser microphone access</h2>
-            <p className="mt-1 text-sm text-slate-200">
+            <h2 className="text-lg font-bold text-white sm:text-xl">Allow browser microphone access</h2>
+            <p className="mt-1 text-xs text-slate-200 sm:text-sm">
               Tap <strong>ENABLE MIC</strong> below to connect muted. You will only transmit audio
               while holding the talk button.
             </p>
@@ -1358,7 +1356,7 @@ export function JoinRoom({
             type="button"
             disabled={turnPhase === "ARMING"}
             onClick={() => void handleEnableMic()}
-            className="min-h-16 w-full rounded-2xl bg-emerald-400 px-6 py-4 text-lg font-extrabold tracking-wide text-slate-950 shadow-lg shadow-emerald-500/30 hover:bg-emerald-300 disabled:opacity-50"
+            className="min-h-14 w-full rounded-2xl bg-emerald-400 px-5 py-3.5 text-base font-extrabold tracking-wide text-slate-950 shadow-lg shadow-emerald-500/30 hover:bg-emerald-300 disabled:opacity-50 sm:min-h-16 sm:px-6 sm:py-4 sm:text-lg"
           >
             {turnPhase === "ARMING" ? "CONNECTING MIC…" : "ENABLE MIC"}
           </button>
@@ -1374,8 +1372,8 @@ export function JoinRoom({
         </section>
       ) : turnPhase === "ARMED" ? (
         /* Step 3b — Armed: Hold-to-Talk (PTT) */
-        <section className="flex flex-col gap-4 rounded-2xl border-2 border-emerald-400/80 bg-slate-900/95 p-5">
-          <div className="flex items-center justify-between gap-2">
+        <section className="flex flex-col gap-3 rounded-2xl border-2 border-emerald-400/80 bg-slate-900/95 p-4 sm:gap-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span
               className={`rounded-full px-3 py-1 text-xs font-bold uppercase ${
                 isTransmitting
@@ -1431,7 +1429,7 @@ export function JoinRoom({
             type="button"
             disabled={finishing}
             onClick={() => void handleFinishSpeaking()}
-            className="min-h-14 w-full rounded-xl border border-slate-700 bg-slate-800 px-5 py-3 text-base font-semibold text-white hover:bg-slate-700 disabled:opacity-50"
+            className="min-h-12 w-full rounded-xl border border-slate-700 bg-slate-800 px-5 py-2.5 text-base font-semibold text-white hover:bg-slate-700 disabled:opacity-50 sm:min-h-14 sm:py-3"
           >
             {finishing ? "Finishing…" : "Finish"}
           </button>
@@ -1495,8 +1493,8 @@ export function JoinRoom({
           </section>
 
           {/* Opt-In Remote Host Audio (Hybrid / Remote Mode — OFF by default in auditoriums) */}
-          <section className="flex items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 px-4 py-3">
-            <div className="min-w-0">
+          <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 px-4 py-3">
+            <div className="min-w-0 flex-1">
               <div className="text-xs font-semibold text-slate-200">
                 Remote Host Audio (Hybrid)
               </div>
@@ -1511,7 +1509,7 @@ export function JoinRoom({
               data-testid="toggle-remote-listen"
               disabled={remoteListenConnecting}
               onClick={() => void handleToggleRemoteListen()}
-              className={`shrink-0 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors disabled:opacity-50 ${
+              className={`min-h-11 w-full shrink-0 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors disabled:opacity-50 sm:w-auto ${
                 remoteListenEnabled
                   ? "border-sky-400/60 bg-sky-500/20 text-sky-100 hover:bg-sky-500/30"
                   : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"

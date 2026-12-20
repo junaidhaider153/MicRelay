@@ -15,12 +15,14 @@ export interface HoldToTalkButtonProps {
 /**
  * Arm-then-talk Push-to-Talk button (ADR-020, TDD §2.5, audio-dsp-and-ux.md #2).
  * - Tracks `activePointerId` so stray second-finger touches are ignored.
+ * - Uses non-touch pointer capture only (Android/iOS touch browsers can fire premature
+ *   `lostpointercapture` mid-hold); touch holds release cleanly via `pointerup`,
+ *   `pointercancel`, `touchend`, `touchcancel`, `window.blur`, `visibilitychange`,
+ *   `disabled`, and unmount.
  * - Suppresses mobile long-press context menu (`preventDefault` + `stopPropagation`)
  *   without interrupting an active hold.
  * - Attaches a non-passive `touchstart` listener calling `preventDefault()` when enabled
- *   so iOS Safari never hijacks a long hold for text selection, callout, or scroll.
- * - Forces mute on pointerup, pointercancel, lostpointercapture, touchcancel,
- *   window blur, document visibilitychange (hidden), disabled, and unmount.
+ *   so iOS Safari / Mobile Chrome never hijack a long hold for selection, callout, or scroll.
  */
 export function HoldToTalkButton({
   disabled = false,
@@ -35,7 +37,9 @@ export function HoldToTalkButton({
 }: HoldToTalkButtonProps) {
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const activeTouchIdRef = useRef<number | null>(null);
   const isPressedRef = useRef(false);
+  const prevTransmittingRef = useRef(isTransmitting);
   const onTransmitChangeRef = useRef(onTransmitChange);
   onTransmitChangeRef.current = onTransmitChange;
 
@@ -49,6 +53,7 @@ export function HoldToTalkButton({
     }
 
     activePointerIdRef.current = null;
+    activeTouchIdRef.current = null;
     if (isPressedRef.current) {
       isPressedRef.current = false;
       onTransmitChangeRef.current(false);
@@ -61,29 +66,55 @@ export function HoldToTalkButton({
     }
   }, [disabled, stopTransmit]);
 
-  // If the parent externally cancels an active hold (e.g. Spacebar or Panic Mute),
-  // clear pointer tracking so the next press is never ignored.
+  // Only reset pointer tracking when the parent EXTERNALLY cancels an active hold
+  // (true -> false, e.g. Spacebar or Panic Mute), so normal touch starts are never cleared.
   useEffect(() => {
-    if (!isTransmitting) {
+    if (prevTransmittingRef.current && !isTransmitting) {
       activePointerIdRef.current = null;
+      activeTouchIdRef.current = null;
       isPressedRef.current = false;
     }
+    prevTransmittingRef.current = isTransmitting;
   }, [isTransmitting]);
 
-  // Prevent iOS Safari / Mobile Chrome from hijacking a long press for selection/callout/scroll.
+  // Non-passive touchstart listener prevents iOS Safari / Mobile Chrome from hijacking a
+  // long hold for text selection, callout, or scroll, AND acts as a touch fallback if a
+  // mobile WebView suppresses pointerdown after touchstart.preventDefault().
   useEffect(() => {
     const el = buttonRef.current;
     if (!el || disabled) return;
 
     const handleTouchStart = (e: TouchEvent) => {
       e.preventDefault();
+      if (isPressedRef.current) return;
+      const firstTouch =
+        e.changedTouches && typeof e.changedTouches.item === "function"
+          ? e.changedTouches.item(0)
+          : e.changedTouches?.[0] ?? null;
+      activeTouchIdRef.current = firstTouch ? firstTouch.identifier : null;
+      isPressedRef.current = true;
+      onTransmitChangeRef.current(true);
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      if (activeTouchIdRef.current !== null && e.changedTouches) {
+        const matched = Array.from(e.changedTouches).some(
+          (t) => t.identifier === activeTouchIdRef.current
+        );
+        if (!matched) return;
+      }
+      stopTransmit();
     };
 
     el.addEventListener("touchstart", handleTouchStart, { passive: false });
+    el.addEventListener("touchend", handleTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", handleTouchEnd, { passive: true });
     return () => {
       el.removeEventListener("touchstart", handleTouchStart);
+      el.removeEventListener("touchend", handleTouchEnd);
+      el.removeEventListener("touchcancel", handleTouchEnd);
     };
-  }, [disabled]);
+  }, [disabled, stopTransmit]);
 
   useEffect(() => {
     const handleBlur = () => stopTransmit();
@@ -105,19 +136,33 @@ export function HoldToTalkButton({
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (disabled) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
-    // Ignore stray second-finger touches while a pointer already holds PTT.
+    // Ignore stray second-finger touches while a pointer or touch already holds PTT.
     if (activePointerIdRef.current !== null) return;
+    if (isPressedRef.current) {
+      // Touchstart fallback already started transmitting; bind pointerId for pointerup release.
+      activePointerIdRef.current = e.pointerId;
+      return;
+    }
 
     activePointerIdRef.current = e.pointerId;
     isPressedRef.current = true;
 
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore environments/browsers that reject synthetic or unsupported pointer capture.
+    // Capture mouse/pen pointers so dragging outside the button still receives pointerup.
+    // Avoid setPointerCapture for touch: mobile browsers can emit premature lostpointercapture.
+    if (e.pointerType !== "touch") {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore environments/browsers that reject synthetic or unsupported pointer capture.
+      }
     }
 
     onTransmitChangeRef.current(true);
+  };
+
+  const handleLostPointerCapture = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === "touch") return;
+    stopTransmit(e.pointerId);
   };
 
   const handleContextMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -137,7 +182,7 @@ export function HoldToTalkButton({
       onPointerDown={handlePointerDown}
       onPointerUp={(e) => stopTransmit(e.pointerId)}
       onPointerCancel={(e) => stopTransmit(e.pointerId)}
-      onLostPointerCapture={(e) => stopTransmit(e.pointerId)}
+      onLostPointerCapture={handleLostPointerCapture}
       onTouchCancel={() => stopTransmit()}
       onContextMenu={handleContextMenu}
       style={{
@@ -146,14 +191,14 @@ export function HoldToTalkButton({
         WebkitUserSelect: "none",
         WebkitTouchCallout: "none",
       }}
-      className={`flex ${compact ? "min-h-14 px-4 py-3" : "min-h-36 px-6 py-8"} w-full touch-none select-none flex-col items-center justify-center gap-1.5 rounded-2xl border-2 text-center font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+      className={`flex ${compact ? "min-h-14 px-4 py-3" : "min-h-28 px-5 py-5 sm:min-h-36 sm:px-6 sm:py-8"} w-full touch-none select-none flex-col items-center justify-center gap-1.5 rounded-2xl border-2 text-center font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
         isTransmitting
           ? "border-emerald-300 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30"
           : "border-slate-600 bg-slate-800 text-white hover:border-slate-500"
       }`}
     >
       <span
-        className={`pointer-events-none select-none ${compact ? "text-sm" : "text-xl"} tracking-wide`}
+        className={`pointer-events-none select-none ${compact ? "text-sm" : "text-lg sm:text-xl"} tracking-wide`}
       >
         {isTransmitting ? transmittingLabel : idleLabel}
       </span>

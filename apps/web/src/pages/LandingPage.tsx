@@ -114,7 +114,7 @@ export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) 
   };
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-4xl flex-col justify-center gap-8 px-6 py-12">
+    <main className="mx-auto flex min-h-dvh w-full max-w-4xl flex-col justify-center gap-6 overflow-x-clip px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))] sm:gap-8 sm:px-6 sm:py-12">
       {/* Studio Header */}
       <header className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -230,7 +230,7 @@ export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) 
             </div>
 
             <div className="flex flex-wrap items-end gap-3">
-              <div className="flex flex-1 flex-col gap-1.5">
+              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                 <label htmlFor="join-code" className="text-xs font-medium text-slate-300">
                   {LIMITS.publicCodeLength}-Char Room Code
                 </label>
@@ -247,7 +247,7 @@ export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) 
               <button
                 type="submit"
                 disabled={!isJoinCodeValid}
-                className="rounded-xl border border-slate-700 bg-slate-800 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-40"
+                className="min-h-11 w-full rounded-xl border border-slate-700 bg-slate-800 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-40 sm:w-auto"
               >
                 Join Room
               </button>
@@ -305,9 +305,9 @@ export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) 
               setSelfTestOpen(false);
             }
           }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 sm:p-4"
         >
-          <div className="flex max-h-[90dvh] w-full max-w-2xl flex-col gap-5 overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+          <div className="flex max-h-[90dvh] w-full max-w-2xl flex-col gap-4 overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 shadow-2xl sm:gap-5 sm:p-6">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2 className="text-xl font-bold text-white">15-Second Solo Self-Test</h2>

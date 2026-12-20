@@ -641,8 +641,8 @@ export async function connectSpeakerPublisher(
       autoSubscribe: false,
       ...(options.forceRelay ? { rtcConfig: { iceTransportPolicy: "relay" } } : {}),
     });
-    void room.startAudio().catch(() => undefined);
-    hostAudioSub.subscribeExistingHostTracks();
+    // Publish the speaker's muted microphone track FIRST so publisher SDP negotiation
+    // never collides with host-audio subscriber renegotiation on mobile browsers.
     await room.localParticipant.publishTrack(localTrack, {
       source: Track.Source.Microphone,
       audioPreset: { maxBitrate: CAPTURE_DEFAULTS.opusTargetBitrateBps },
@@ -651,6 +651,8 @@ export async function connectSpeakerPublisher(
       forceStereo: false,
       stopMicTrackOnMute: false,
     });
+    void room.startAudio().catch(() => undefined);
+    hostAudioSub.subscribeExistingHostTracks();
     options.onConnectionStateChanged?.("connected");
   } catch (err) {
     controller.markDisconnected();

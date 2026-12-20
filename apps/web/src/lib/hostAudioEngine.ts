@@ -337,6 +337,16 @@ export class HostAudioEngine {
   }
 
   /**
+   * Resumes the Web Audio context if the OS/browser suspended it (e.g. after mobile
+   * `getUserMedia()` during Host Talkback activation or backgrounding).
+   */
+  resumeIfSuspended(): void {
+    if (this.ctx && this.ctx.state === "suspended") {
+      void this.ctx.resume().catch(() => undefined);
+    }
+  }
+
+  /**
    * Updates experimental DSP configuration safely before OR after `init()`.
    * Live toggles only re-wire `inputNode -> [active stages] -> masterGainNode`,
    * keeping `sourceNode`, Panic Mute, Master Gain, and AnalyserNode uninterrupted.
@@ -396,6 +406,9 @@ export class HostAudioEngine {
     if (!this.ctx || !this.inputNode) {
       throw new Error("HostAudioEngine must be initialized before attaching a remote track");
     }
+
+    // Ensure AudioContext is running (mobile/Safari getUserMedia can temporarily suspend it).
+    this.resumeIfSuspended();
 
     // Always clean up any previous track/element before attaching the new one.
     this.detachRemoteTrack();

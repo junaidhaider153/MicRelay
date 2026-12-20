@@ -221,9 +221,10 @@ export function HostConsole({
     }
     if (wasTransmitting) {
       void audioRoomRef.current?.setHostTransmitting?.(false).catch(() => undefined);
-      // Restore local host playback mute state to the user's explicit Panic Mute setting.
-      engineRef.current?.setMuted(mutedRef.current);
     }
+    // Always restore local host playback mute state & resume AudioContext if suspended.
+    engineRef.current?.setMuted(mutedRef.current);
+    engineRef.current?.resumeIfSuspended();
   }, []);
 
   const cleanupForEndedRoom = useCallback(() => {
@@ -768,6 +769,8 @@ export function HostConsole({
     setErrorMessage(null);
     try {
       await room.enableTalkback();
+      // Mobile/Safari getUserMedia() can temporarily suspend an active Web AudioContext.
+      engineRef.current?.resumeIfSuspended();
       if (!mountedRef.current || audioRoomRef.current !== room) {
         await room.disableTalkback?.().catch(() => undefined);
         return;
@@ -1008,7 +1011,7 @@ export function HostConsole({
 
   if (!session?.hostToken) {
     return (
-      <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-4 px-6 py-12">
+      <main className="mx-auto flex min-h-dvh w-full max-w-xl flex-col justify-center gap-4 overflow-x-clip px-4 py-8 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-12">
         <h1 className="text-2xl font-bold text-white">Host Session Required</h1>
         <p className="text-sm text-slate-300">
           No host credentials were found in this browser for room{" "}
@@ -1036,7 +1039,7 @@ export function HostConsole({
     Boolean(activeSpeaker) || isRevoking || isEnded || approvingRequestId !== null;
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-6xl flex-col gap-5 px-5 py-6">
+    <main className="mx-auto flex min-h-dvh w-full max-w-6xl flex-col gap-4 overflow-x-clip px-3 py-4 pb-[max(2rem,env(safe-area-inset-bottom))] sm:gap-5 sm:px-5 sm:py-6">
       {/* Top Bar */}
       <header className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/80 p-4">
         <div className="flex flex-col gap-1">
@@ -1324,7 +1327,7 @@ export function HostConsole({
               </button>
             </div>
 
-            <div className="flex items-center gap-3 text-xs text-slate-300">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-300 sm:gap-3">
               <label htmlFor="console-master-gain">
                 Master Gain ({Math.round(masterGain * 100)}%)
               </label>
@@ -1336,7 +1339,7 @@ export function HostConsole({
                 step={0.05}
                 value={masterGain}
                 onChange={(e) => handleGainChange(Number(e.target.value))}
-                className="w-32 accent-emerald-400"
+                className="w-28 accent-emerald-400 sm:w-32"
               />
               <button
                 type="button"
@@ -1618,15 +1621,15 @@ export function HostConsole({
               <button
                 type="button"
                 onClick={() => void handleCut()}
-                className="rounded-xl bg-red-600 px-5 py-3 text-sm font-bold text-white hover:bg-red-500"
+                className="w-full rounded-xl bg-red-600 px-5 py-3 text-sm font-bold text-white hover:bg-red-500 sm:w-auto"
               >
                 RETRY MUTE MIC (SPACEBAR)
               </button>
             </div>
           ) : activeSpeaker ? (
             <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-red-500/50 bg-red-950/30 p-4">
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center gap-2">
+              <div className="flex min-w-0 flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="rounded-full bg-red-600 px-2.5 py-0.5 text-xs font-bold uppercase text-white motion-safe:animate-pulse">
                     {activeSpeaker.trackLiveAt ? "ON AIR" : "WAITING FOR MIC"}
                   </span>
@@ -1636,7 +1639,7 @@ export function HostConsole({
                       : `Arm grace: ${formatCountdown(activeSpeaker.armDeadlineAt, nowMs)}`}
                   </span>
                 </div>
-                <div className="text-2xl font-bold text-white" dir="auto">
+                <div className="break-words text-xl font-bold text-white sm:text-2xl" dir="auto">
                   {activeSpeaker.displayName}
                   {activeSpeaker.seatLabel ? (
                     <span className="ml-2 text-base font-normal text-slate-300">
@@ -1649,13 +1652,13 @@ export function HostConsole({
               <button
                 type="button"
                 onClick={() => void handleCut()}
-                className="rounded-xl bg-red-600 px-6 py-4 text-base font-bold tracking-wide text-white shadow-lg shadow-red-600/30 hover:bg-red-500"
+                className="w-full rounded-xl bg-red-600 px-6 py-4 text-base font-bold tracking-wide text-white shadow-lg shadow-red-600/30 hover:bg-red-500 sm:w-auto"
               >
                 MUTE MIC (SPACEBAR)
               </button>
             </div>
           ) : (
-            <div className="flex items-center justify-between text-sm text-slate-400">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-400">
               <span>Floor Open — Select a queued attendee to grant the mic</span>
               <span className="text-xs text-slate-500">Spacebar always mutes the active mic</span>
             </div>
@@ -1667,7 +1670,7 @@ export function HostConsole({
       <section className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         {/* Voice Queue */}
         <div className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900/80 p-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-white">Voice Queue ({voiceQueue.length})</h2>
             <span className="text-xs text-slate-400">Ordered by server sequence</span>
           </div>
@@ -1699,7 +1702,7 @@ export function HostConsole({
                       )}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       disabled={approveDisabled || item.status !== "QUEUED"}

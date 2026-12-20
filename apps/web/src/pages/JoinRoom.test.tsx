@@ -1087,6 +1087,13 @@ describe("JoinRoom mobile attendee view (T1.9)", () => {
       "speaker:connect",
     ]);
 
+    // Mobile touchscreen hold on HOLD TO TALK transmits immediately after Remote Listener -> Speaker handoff
+    const pttBtn = screen.getByRole("button", { name: /HOLD TO TALK/i });
+    fireEvent.pointerDown(pttBtn, { pointerId: 9, pointerType: "touch", button: 0 });
+    expect(mockSpeaker.setTransmitting).toHaveBeenLastCalledWith(true);
+    fireEvent.pointerUp(pttBtn, { pointerId: 9, pointerType: "touch" });
+    expect(mockSpeaker.setTransmitting).toHaveBeenLastCalledWith(false);
+
     // Host speaks while attendee is armed -> indicator displays; speaker:ended tears everything down cleanly
     act(() => {
       speakerOpts?.onHostSpeakingChange?.(true);
