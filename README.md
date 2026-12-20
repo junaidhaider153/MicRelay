@@ -18,7 +18,7 @@
 ---
 
 ## Architecture in One Glance
-- **Control plane (design target: 50–200 audience devices; unmeasured until `reports/load_test_results.md` is recorded):** HTTPS/WSS to one Node service (Express 5 + Socket.IO, which also serves the built React SPA). QR join, presence, hand raises, text questions. **No WebRTC media by default.**
+- **Control plane (verified locally up to 100 concurrent attendees with all thresholds green; 200-VU stress measured with 100% WS stability and queue p95 744–806 ms — see `reports/load_test_results.md`):** HTTPS/WSS to one Node service (Express 5 + Socket.IO, which also serves the built React SPA). QR join, presence, hand raises, text questions. **No WebRTC media by default.**
 - **Media plane (1 approved speaker + 1 host receiver):** on approval the API acquires a three-layer PostgreSQL single-speaker mutex and issues a short-lived LiveKit publish token privately to that one phone (`speaker:grant`). The speaker taps *Enable Mic* (armed, muted), then **holds to talk**.
 - **Venue PA:** host laptop receives the track → optional experimental Web Audio chain (bypass by default, ADR-010) → OS output / USB interface → mixer/PA. **Spacebar = emergency Mute/Cut** (fail-closed `REVOKING`, restart-safe).
 - **Stack:** Node 24 LTS, pnpm 10, TypeScript 5.9, Vite + React 19 + Tailwind 4, Express 5, Socket.IO 4.8, PostgreSQL 16 + Prisma 7, LiveKit (Cloud first), Zod contracts.
@@ -57,7 +57,7 @@ No numeric capacity, acoustic latency, or feedback-margin claim is published her
 | Report / Runbook | Scope | Current Status |
 | :--- | :--- | :--- |
 | `reports/phase0_audio_poc.md` | Physical phone → laptop audio PoC gate (`T0.4`) | Live iPhone audio verified; structured device table awaiting full fill-in |
-| `reports/load_test_results.md` | k6 50 / 100 / 200 VU control-plane capacity (`T3.1`) | Protocol & script ready (`tests/load/control_plane_200.js`); measurements **pending** |
+| `reports/load_test_results.md` | k6 50 / 100 / 200 VU control-plane capacity (`T3.1`) | **Measured (2026-12-20, local 4-core + Postgres 16 + LiveKit Cloud):** 50 & 100 VUs PASS all gates (`0%` HTTP err, `100%` WS, join p95 `40 ms`, queue p95 `87–114 ms`, RSS `225 MB`); 200 VUs `100%` WS (`0` drops, RSS `289 MB`) with queue p95 `744–806 ms` |
 | `reports/network_matrix.md` | Android Chrome & iOS Safari cross-network + TURN/TLS relay matrix (`T2.7`, `T3.2`) | Protocol & `?forceRelay=1&diag=1` tooling ready; measurements **pending** |
 | `reports/venue_pilot_report.md` | Auditorium 10-impulse acoustic latency & feedback-margin pilot (`T3.3`) | Protocol ready; physical venue measurements **pending** |
 | `docs/AV_OPERATOR_CHECKLIST.md` | Printable pre-event, PA gain-staging, live `REVOKING` drill & teardown checklist (`T3.4`) | Ready for venue operators |
@@ -94,7 +94,7 @@ No numeric capacity, acoustic latency, or feedback-margin claim is published her
 | `docs/AI_AGENT_ARCHITECTURE.md`, `docs/ANTIGRAVITY_GUIDE.md`, `SECURITY.md` | Phase 5 AI, Antigravity usage, security policy |
 
 ## Known Limitations (MVP)
-Single-node only; no organizer accounts (host is room-scoped); bans are best-effort; host Web Audio DSP is experimental bypass-by-default and never a brick-wall limiter; no recording or AI features in MVP; no measured concurrency, acoustic latency, or feedback-margin claims until Phase 3 field reports are populated.
+Single-node only; no organizer accounts (host is room-scoped); bans are best-effort; host Web Audio DSP is experimental bypass-by-default and never a brick-wall limiter; no recording or AI features in MVP; control-plane load is measured locally (`reports/load_test_results.md`, clean pass at 50–100 VUs; 200 VUs hits full-queue broadcast latency), while cross-network matrix and physical auditorium acoustic latency/feedback reports remain pending field runs.
 
 ## License
 MIT — see [LICENSE](LICENSE).

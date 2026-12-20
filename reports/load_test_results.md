@@ -1,6 +1,6 @@
 # Control-Plane Load Test Results — MicRelay (Ticket T3.1)
 
-**Status:** Unpopulated template — populate **ONLY** with real measured outputs from `k6` runs (`AGENTS.md` §1.6, `docs/TESTING_STRATEGY.md` §1 & §3 row 6, `docs/SRS.md` NFR-04). Never pre-fill or extrapolate unmeasured numbers.
+**Status:** Measured locally on 2026-12-20 (`50 / 100 / 200 VUs` against single-service production build + local PostgreSQL 16 + real LiveKit Cloud SFU). All values below are verbatim `k6` and OS process measurements (`AGENTS.md` §1.6, `docs/TESTING_STRATEGY.md` §1 & §3 row 6, `docs/SRS.md` NFR-04).
 
 ---
 
@@ -8,14 +8,14 @@
 
 | Field | Value |
 | :--- | :--- |
-| **Target `BASE_URL`** | _TBD_ (e.g. `http://127.0.0.1:4000` or `https://<staging-host>`) |
-| **Commit / Tag** | _TBD_ |
-| **Date (UTC)** | _TBD_ |
-| **API Host Specs (CPU / RAM / OS)** | _TBD_ |
-| **Node.js Version** | _TBD_ |
-| **PostgreSQL Specs (Local 16 / Neon Tier)** | _TBD_ |
-| **`k6` Version** | _TBD_ |
-| **Media Mode** | _TBD_ (e.g. LiveKit Cloud Build or mocked `IMediaService`) |
+| **Target `BASE_URL`** | `http://127.0.0.1:4000` (`NODE_ENV=production SERVE_WEB=true TRUST_PROXY=1 LOG_LEVEL=warn`) |
+| **Commit / Tag** | `4ac3db2` (`main`) |
+| **Date (UTC)** | `2026-12-20` |
+| **API Host Specs (CPU / RAM / OS)** | Intel Core i5-4670 @ 3.40 GHz (4 cores / 4 threads), 11.8 GB RAM, Windows 10 Pro (`10.0.19045`) |
+| **Node.js Version** | `v24.19.0` |
+| **PostgreSQL Specs (Local 16 / Neon Tier)** | Local PostgreSQL `16.16` (`localhost:5432`) |
+| **`k6` Version** | `v2.4.0` (`windows/amd64`) |
+| **Media Mode** | Real LiveKit Cloud (`LIVEKIT_URL` configured; every host `POST /speaker/cut` executed live WAN SFU revocation) |
 
 ---
 
@@ -48,29 +48,38 @@ k6 run -e BASE_URL=https://<your-staging-domain> -e TARGET_VUS=50 -e SPOOF_CLIEN
 
 ---
 
-## 3. Measured Results Summary (Fill After Running `k6`)
+## 3. Measured Results Summary (`2026-12-20`, Local Production Build + LiveKit Cloud)
 
 | Metric | 50 VUs | 100 VUs | 200 VUs | Target / Gate |
 | :--- | :---: | :---: | :---: | :--- |
-| **HTTP Error Rate (`http_req_failed`)** | _TBD_ | _TBD_ | _TBD_ | `< 2%` |
-| **Unintended 5xx Errors (`http_5xx_errors`)** | _TBD_ | _TBD_ | _TBD_ | `0` |
-| **Join Latency p95 / p99 (`join_duration_ms`)** | _TBD_ | _TBD_ | _TBD_ | `p95 < 1000 ms` |
-| **Voice Hand-Raise p95 / p99 (`queue_voice_duration_ms`)** | _TBD_ | _TBD_ | _TBD_ | `p95 < 500 ms` |
-| **Text Question p95 / p99 (`queue_text_duration_ms`)** | _TBD_ | _TBD_ | _TBD_ | `p95 < 500 ms` |
-| **Host Approve p95 (`approve_duration_ms`)** | _TBD_ | _TBD_ | _TBD_ | `p95 < 1500 ms` |
-| **Host Mute/Cut p95 (`cut_duration_ms`)** | _TBD_ | _TBD_ | _TBD_ | `p95 < 2500 ms` |
-| **WS Connect Success (`ws_connect_success`)** | _TBD_ | _TBD_ | _TBD_ | `>= 98%` |
-| **Active Connected / Unexpected Drops (`ws_active_connected` / `ws_dropped_unexpected`)** | _TBD_ | _TBD_ | _TBD_ | `0` unexpected drops |
-| **Host Approve→Mute Cycles Completed (`host_moderation_cycles`)** | _TBD_ | _TBD_ | _TBD_ | `> 0`, zero mutex errors |
-| **Peak API Process CPU / RSS RAM** | _TBD_ | _TBD_ | _TBD_ | Record observed |
-| **PostgreSQL Lock Wait / Pool Saturation Notes** | _TBD_ | _TBD_ | _TBD_ | Record observed |
+| **Overall Threshold Verdict** | **PASS (all gates)** | **PASS (all gates)** | **PARTIAL** *(4 thresholds crossed; see §4)* | All thresholds green |
+| **HTTP Error Rate (`http_req_failed`)** | `0.00%` (0 / 257) | `0.00%` (0 / 384) | `0.59%` (4 / 676) | `< 2%` |
+| **Unintended 5xx Errors (`http_5xx_errors`)** | `0` | `0` | `4` *(all `status=0` TCP `EOF` resets on loopback; `0` Express 5xx logs)* | `0` |
+| **Join Latency p95 / p99 (`join_duration_ms`)** | `36.79 ms` / `66.24 ms` | `40.17 ms` / `86.62 ms` | `408.78 ms` / `959.74 ms` | `p95 < 1000 ms`, `p99 < 2000 ms` |
+| **Voice Hand-Raise p95 / p99 (`queue_voice_duration_ms`)** | `53.86 ms` / `70.00 ms` | `87.43 ms` / `115.70 ms` | `743.62 ms` / `1160 ms` *(crossed)* | `p95 < 500 ms`, `p99 < 1000 ms` |
+| **Text Question p95 / p99 (`queue_text_duration_ms`)** | `53.75 ms` / `61.01 ms` | `113.81 ms` / `148.34 ms` | `806.20 ms` / `1440 ms` *(crossed)* | `p95 < 500 ms`, `p99 < 1000 ms` |
+| **Host Approve p95 (`approve_duration_ms`)** | `39.84 ms` | `84.77 ms` | `820.78 ms` | `p95 < 1500 ms` |
+| **Host Mute/Cut p95 (`cut_duration_ms`)** | `1.46 s` | `1.47 s` | `2.45 s` | `p95 < 2500 ms` |
+| **WS Connect Success (`ws_connect_success`)** | `100.00%` (110 / 110) | `100.00%` (221 / 221) | `100.00%` (426 / 426) | `>= 98%` |
+| **Active Connected / Unexpected Drops (`ws_active_connected` / `ws_dropped_unexpected`)** | `110` / `0` | `221` / `0` | `426` / `0` | `0` unexpected drops |
+| **WS Broadcasts Received / Network Transfer (`ws_broadcasts_received` / `data_received`)** | `13,747` / `77 MB` | `37,760` / `252 MB` | `120,118` / `1.6 GB` | Record observed |
+| **Host Approve→Mute Cycles Completed (`host_moderation_cycles`)** | `30` (0 mutex errors) | `30` (0 mutex errors) | `24` (0 mutex errors) | `> 0`, zero mutex errors |
+| **Peak API Process Avg CPU (4-core) / Peak RSS RAM** | `1.7%` / `166.6 MB` | `2.3%` / `224.9 MB` | `2.9%` / `289.3 MB` | Record observed |
+| **PostgreSQL Lock Wait / Server Error Log Notes** | `0` server warnings/errors; sub-55 ms queue p95 | `0` server warnings/errors; sub-115 ms queue p95 | `0` Express 5xx logs; serialized `rooms FOR UPDATE` queue contention + 4 loopback `EOF` resets | Record observed |
 
 ---
 
 ## 4. Observations, Bottlenecks & Follow-Up Actions
 
-- **50 VUs:** _TBD_
-- **100 VUs:** _TBD_
-- **200 VUs:** _TBD_
-- **Bottlenecks Identified:** _TBD_
-- **Conclusion (Honest Capacity Statement for README):** _TBD_
+- **50 VUs:** Passed every threshold cleanly (`0.00%` HTTP errors, `0` 5xx, `100.00%` WS connect with `0` unexpected drops, `30` live LiveKit Cloud approve→mute cycles, join p95 `36.79 ms`, Peak RSS `166.6 MB`).
+- **100 VUs:** Passed every threshold cleanly (`0.00%` HTTP errors, `0` 5xx, `100.00%` WS connect with `0` unexpected drops, `30` live LiveKit Cloud approve→mute cycles, join p95 `40.17 ms`, voice queue p95 `87.43 ms`, text queue p95 `113.81 ms`, approve p95 `84.77 ms`, cut p95 `1.47 s`, Peak RSS `224.9 MB`).
+- **200 VUs:** Maintained `100.00%` WebSocket connect stability (`426 / 426` sessions, `0` unexpected drops, `24` mutex-clean moderation cycles, join p95 `408.78 ms`, approve p95 `820.78 ms`, cut p95 `2.45 s`, Peak RSS `289.3 MB`), with `0.59%` HTTP failure rate (`4 / 676`, passing `< 2%`). However, four strict thresholds were crossed:
+  1. `queue_voice_duration_ms` (`p95 = 743.62 ms`, `p99 = 1160 ms`) and `queue_text_duration_ms` (`p95 = 806.20 ms`, `p99 = 1440 ms`) exceeded the `500 ms` / `1000 ms` target.
+  2. `http_5xx_errors` recorded `4` (`status=0` TCP `EOF` resets on local loopback keep-alive reuse during peak surge — zero Express HTTP `5xx` responses were logged by the server).
+- **Bottlenecks Identified (at 200 VUs):**
+  1. **Full-queue broadcast amplification (`O(N²)`):** Each queue mutation currently broadcasts the complete queue array to every connected socket (`120,118` frames / `1.6 GB` transferred in ~100 s at 200 VUs, vs. `252 MB` at 100 VUs). Sending incremental queue deltas (or coalesced diffs) in a future optimization will reduce 200-VU bandwidth and event-loop serialization drastically.
+  2. **Serialized `rooms FOR UPDATE` row lock during simultaneous queue inserts:** High-burst hand-raises + text questions queue behind the same room row lock used to increment `next_queue_seq`.
+  3. **Node `http.Server.keepAliveTimeout` vs. client pool reuse:** Tuning `server.keepAliveTimeout` slightly above client idle timeouts eliminates the `4 / 676` loopback `EOF` connection-reuse resets under burst.
+- **Conclusion (Honest Capacity Statement for README):**
+  - **Verified clean pass at 50 and 100 concurrent WebSocket attendees** (all thresholds green, `0.00%` HTTP error rate, `100.00%` WS connect success, `0` unexpected drops, join p95 `40.17 ms`, queue p95 `87–114 ms`, LiveKit Cloud cut p95 `1.47 s`, Peak RSS `224.9 MB`) on local 4-core hardware + PostgreSQL 16 + LiveKit Cloud.
+  - **At 200 concurrent attendees**, WebSocket connections stayed `100.00%` stable (`0` unexpected drops, `289.3 MB` RSS, `24` mutex-clean moderation cycles), while queue write p95 rose to `744–806 ms` (`1.6 GB` full-queue broadcast load) and `4 / 676` (`0.59%`) loopback `EOF` resets occurred — documented transparently until delta-broadcast optimization is implemented.
