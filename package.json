@@ -19,6 +19,7 @@
     "test:unit": "pnpm -r --if-present test:unit",
     "test:integration": "pnpm -r --if-present test:integration",
     "test:e2e": "playwright test",
+    "test:load": "k6 run tests/load/control_plane_200.js",
     "gate:quick": "node scripts/check_consistency.mjs && pnpm run lint && pnpm run typecheck && pnpm run test:unit",
     "gate": "pnpm run gate:quick && pnpm run test:integration",
     "db:init": "node scripts/init_db.mjs",

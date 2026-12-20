@@ -11,6 +11,7 @@ export default tseslint.config(
       "eslint.config.mjs",
       "prisma.config.ts",
       "scripts/**",
+      "tests/load/**",
     ],
   },
   ...tseslint.configs.recommendedTypeChecked,
