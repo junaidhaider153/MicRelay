@@ -356,4 +356,73 @@ describe("livekitClient Host Talkback & Attendee Selective Host Subscription", (
     expect(room.localParticipant.unpublishTrack).toHaveBeenCalledTimes(1);
     expect(state.localTracks[0]!.stop).toHaveBeenCalledTimes(1);
   });
+
+  it("serializes disableTalkback -> re-enableTalkback without hanging, enforces publish timeout with mic cleanup, and forwards onRemoteAudioUnmuted", async () => {
+    const onRemoteAudioUnmuted = vi.fn();
+    const hostConn = await connectHostReceiveOnly({
+      livekitUrl: "wss://mock.livekit.cloud",
+      token: "lk-host-jwt",
+      talkbackTimeoutMs: 50,
+      onAudioTrackSubscribed: vi.fn(),
+      onAudioTrackUnsubscribed: vi.fn(),
+      onRemoteAudioUnmuted,
+    });
+
+    const room = state.rooms[0]!;
+
+    // 1. Enable Talkback #1
+    await hostConn.enableTalkback?.();
+    expect(state.localTracks).toHaveLength(1);
+
+    // 2. Disable Talkback #1 with a delayed unpublishTrack -> concurrent re-enable MUST wait for unpublish first
+    const deferred: { resolve: (() => void) | null } = { resolve: null };
+    room.localParticipant.unpublishTrack.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          deferred.resolve = resolve;
+        })
+    );
+    room.localParticipant.publishTrack.mockImplementationOnce(() => {
+      state.events.push("re-enable:publishTrack");
+      return Promise.resolve(undefined);
+    });
+
+    const disablePromise = hostConn.disableTalkback?.();
+    const reEnablePromise = hostConn.enableTalkback?.();
+
+    // Flush microtasks: publishTrack MUST NOT have run yet while unpublish is pending
+    await Promise.resolve();
+    expect(state.events).not.toContain("re-enable:publishTrack");
+
+    deferred.resolve?.();
+    await Promise.all([disablePromise, reEnablePromise]);
+
+    expect(state.localTracks[0]!.stop).toHaveBeenCalledTimes(1);
+    expect(state.localTracks).toHaveLength(2);
+    expect(state.events).toContain("re-enable:publishTrack");
+
+    // Re-armed Talkback #2 unmutes cleanly
+    await hostConn.setHostTransmitting?.(true);
+    expect(state.localTracks[1]!.unmute).toHaveBeenCalledTimes(1);
+    await hostConn.setHostTransmitting?.(false);
+
+    // 3. Disable and simulate a hanging publishTrack -> times out cleanly & releases mic track!
+    await hostConn.disableTalkback?.();
+    room.localParticipant.publishTrack.mockImplementationOnce(() => new Promise<void>(() => {}));
+    await expect(hostConn.enableTalkback?.()).rejects.toThrow(/Timed out publishing Talkback/i);
+    expect(state.localTracks[2]!.stop).toHaveBeenCalledTimes(1);
+
+    // 4. Remote TrackUnmuted triggers onRemoteAudioUnmuted (for Turn #2 playback rescue)
+    room.emit(
+      "trackUnmuted",
+      { kind: "audio", trackSid: "TR_ATT_2" },
+      { identity: "p_attendee.turn2" }
+    );
+    expect(onRemoteAudioUnmuted).toHaveBeenCalledWith({
+      participantIdentity: "p_attendee.turn2",
+      trackSid: "TR_ATT_2",
+    });
+
+    await hostConn.disconnect();
+  });
 });

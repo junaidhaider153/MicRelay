@@ -387,4 +387,54 @@ describe("HostAudioEngine", () => {
 
     await engine.dispose();
   });
+
+  it("keeps attendee audio playing via direct <audio> while Talkback is enabled (idle), mutes only while PTT held, and plays cleanly across Turn #1 -> detach -> Turn #2", async () => {
+    const fake = createFakeAudioContext();
+    const audioEls: ReturnType<typeof createFakeAudioElement>[] = [];
+    const engine = new HostAudioEngine({
+      createAudioContext: () => fake.ctx,
+      createMediaStream: (tracks) => ({ tracks }) as unknown as MediaStream,
+      createAudioElement: () => {
+        const created = createFakeAudioElement();
+        audioEls.push(created);
+        return created.el;
+      },
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: vi.fn(),
+    });
+
+    await engine.init();
+
+    // Turn #1 attaches while Talkback is enabled (idle, not holding PTT) -> direct <audio> output is UNMUTED!
+    engine.setTalkbackActive(true);
+    engine.attachRemoteTrack({ id: "turn-1-track" } as MediaStreamTrack);
+    expect(audioEls).toHaveLength(1);
+    expect(audioEls[0]?.rawEl.muted).toBe(false);
+    expect(fake.analyser.disconnect).toHaveBeenCalled();
+
+    // Holding Host Talkback PTT mutes output immediately; releasing restores unmuted playback
+    engine.setMuted(true);
+    expect(audioEls[0]?.rawEl.muted).toBe(true);
+    engine.setMuted(false);
+    expect(audioEls[0]?.rawEl.muted).toBe(false);
+
+    // Host mutes Turn #1 -> detaches Turn #1 cleanly; OS suspends AudioContext before Turn #2
+    engine.detachRemoteTrack();
+    expect(audioEls[0]?.rawEl.pause).toHaveBeenCalledTimes(1);
+    fake.rawCtx.state = "suspended";
+
+    // Turn #2 attaches -> resumes suspended AudioContext, creates fresh <audio>, plays unmuted!
+    engine.attachRemoteTrack({ id: "turn-2-track" } as MediaStreamTrack);
+    expect(fake.rawCtx.resume).toHaveBeenCalledTimes(2);
+    expect(audioEls).toHaveLength(2);
+    expect(audioEls[1]?.rawEl.muted).toBe(false);
+    expect(audioEls[1]?.rawEl.play).toHaveBeenCalledTimes(1);
+
+    // Disabling Talkback restores Web Audio destination routing & mutes <audio> sink (zero double audio)
+    engine.setTalkbackActive(false);
+    expect(audioEls[1]?.rawEl.muted).toBe(true);
+    expect(fake.analyser.connect).toHaveBeenLastCalledWith(fake.rawCtx.destination);
+
+    await engine.dispose();
+  });
 });

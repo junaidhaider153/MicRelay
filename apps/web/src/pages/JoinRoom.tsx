@@ -176,6 +176,7 @@ export function JoinRoom({
   const speakerRoomRef = useRef<SpeakerRoomConnection | null>(null);
   const listenerRoomRef = useRef<AttendeeListenerConnection | null>(null);
   const listenerGenerationRef = useRef(0);
+  const remoteListenConnectingRef = useRef(false);
   const wantsRemoteListenRef = useRef(false);
   const roomIdRef = useRef<string | null>(null);
   const roomEndedRef = useRef(false);
@@ -240,6 +241,7 @@ export function JoinRoom({
    */
   const teardownListenerMedia = useCallback(async (opts?: { keepPreference?: boolean }) => {
     listenerGenerationRef.current += 1;
+    remoteListenConnectingRef.current = false;
     if (!opts?.keepPreference) {
       wantsRemoteListenRef.current = false;
     }
@@ -278,6 +280,7 @@ export function JoinRoom({
 
     const myGen = listenerGenerationRef.current + 1;
     listenerGenerationRef.current = myGen;
+    remoteListenConnectingRef.current = true;
     if (mountedRef.current) {
       setRemoteListenConnecting(true);
       setErrorMessage(null);
@@ -351,8 +354,11 @@ export function JoinRoom({
         err instanceof Error ? err.message : "Unable to connect remote host audio."
       );
     } finally {
-      if (mountedRef.current && listenerGenerationRef.current === myGen) {
-        setRemoteListenConnecting(false);
+      if (listenerGenerationRef.current === myGen) {
+        remoteListenConnectingRef.current = false;
+        if (mountedRef.current) {
+          setRemoteListenConnecting(false);
+        }
       }
     }
   }, [apiClient, connectListenerAudio, forceRelay, teardownListenerMedia]);
@@ -900,7 +906,7 @@ export function JoinRoom({
     // Preserves `wantsRemoteListenRef` so remote listening resumes after the turn ends.
     // Skip awaiting when no listener is active/connecting to preserve iOS Safari's synchronous
     // user-gesture stack for getUserMedia().
-    if (listenerRoomRef.current !== null || remoteListenConnecting) {
+    if (listenerRoomRef.current !== null || remoteListenConnectingRef.current) {
       await teardownListenerMedia({ keepPreference: true });
       if (
         !mountedRef.current ||

@@ -109,9 +109,12 @@ export class HostAudioEngine {
 
   private masterGain = MASTER_GAIN_DEFAULT;
   private muted = false;
+  private talkbackActive = false;
+  private directElementRoutingActive = false;
   private dspConfig: HostDspConfig = { ...HOST_DSP_DEFAULTS };
   private outputDeviceId = "";
   private activeTrackId: string | null = null;
+  private activeTrack: MediaStreamTrack | null = null;
 
   constructor(deps: HostAudioEngineDeps = {}) {
     this.deps = deps;
@@ -336,6 +339,76 @@ export class HostAudioEngine {
     this.startMeterLoop();
   }
 
+  private shouldUseDirectElementOutput(): boolean {
+    // When Host Talkback holds getUserMedia() open while DSP is in Bypass (default),
+    // route remote attendee playback through the DOM <audio> element so OS/Bluetooth/Safari
+    // Voice Communication AEC sessions never silence Web Audio output.
+    return this.talkbackActive && !this.dspConfig.dspEnabled;
+  }
+
+  private syncOutputRouting(): void {
+    const useDirect = this.shouldUseDirectElementOutput();
+
+    if (useDirect !== this.directElementRoutingActive) {
+      this.directElementRoutingActive = useDirect;
+      if (this.analyserNode && this.ctx) {
+        safeDisconnect(this.analyserNode);
+        if (!useDirect) {
+          this.analyserNode.connect(this.ctx.destination);
+        }
+      }
+    }
+
+    if (this.sinkAudioEl) {
+      if (useDirect) {
+        this.sinkAudioEl.muted = this.muted;
+        this.sinkAudioEl.volume = Math.min(1, Math.max(0, this.masterGain));
+        if (this.sinkAudioEl.paused && this.activeTrack) {
+          void Promise.resolve(this.sinkAudioEl.play()).catch(() => undefined);
+        }
+      } else {
+        this.sinkAudioEl.muted = true;
+      }
+    }
+  }
+
+  /**
+   * Notifies the engine whether Host Talkback has an active local microphone capture.
+   * Ensures attendee audio continues playing cleanly while Talkback is armed (idle),
+   * and only mutes when `setMuted(true)` is explicitly called (Panic Mute or PTT hold).
+   */
+  setTalkbackActive(active: boolean): void {
+    if (this.talkbackActive === active) {
+      this.ensurePlaybackActive();
+      return;
+    }
+    this.talkbackActive = active;
+    this.syncOutputRouting();
+    this.ensurePlaybackActive();
+  }
+
+  /**
+   * Resumes the Web Audio context if suspended, ensures the remote `<audio>` sink is playing,
+   * and re-syncs gain/mute state (e.g. after mobile/Safari getUserMedia or Turn #2 unmute).
+   */
+  ensurePlaybackActive(): void {
+    this.resumeIfSuspended();
+    if (this.masterGainNode) {
+      this.masterGainNode.gain.value = this.muted ? 0 : this.masterGain;
+    }
+    if (this.sinkAudioEl) {
+      if (this.shouldUseDirectElementOutput()) {
+        this.sinkAudioEl.muted = this.muted;
+        this.sinkAudioEl.volume = Math.min(1, Math.max(0, this.masterGain));
+      } else {
+        this.sinkAudioEl.muted = true;
+      }
+      if (this.sinkAudioEl.paused && this.activeTrack) {
+        void Promise.resolve(this.sinkAudioEl.play()).catch(() => undefined);
+      }
+    }
+  }
+
   /**
    * Resumes the Web Audio context if the OS/browser suspended it (e.g. after mobile
    * `getUserMedia()` during Host Talkback activation or backgrounding).
@@ -368,6 +441,7 @@ export class HostAudioEngine {
 
     if (this.ctx && this.inputNode && this.masterGainNode) {
       this.rewireDspChain();
+      this.syncOutputRouting();
     }
 
     return this.currentDspConfig;
@@ -407,8 +481,11 @@ export class HostAudioEngine {
       throw new Error("HostAudioEngine must be initialized before attaching a remote track");
     }
 
-    // Ensure AudioContext is running (mobile/Safari getUserMedia can temporarily suspend it).
+    // Ensure AudioContext is running and gain matches current mute state (prevents Turn #2 silence).
     this.resumeIfSuspended();
+    if (this.masterGainNode) {
+      this.masterGainNode.gain.value = this.muted ? 0 : this.masterGain;
+    }
 
     // Always clean up any previous track/element before attaching the new one.
     this.detachRemoteTrack();
@@ -417,14 +494,34 @@ export class HostAudioEngine {
       this.deps.createMediaStream ?? ((tracks: MediaStreamTrack[]) => new MediaStream(tracks));
     const stream = createStream([track]);
 
-    // Hidden muted <audio> element pumps WebRTC remote tracks in Chromium.
-    // Set muted=true BEFORE srcObject and play() to prevent any brief double-audio playback.
+    const useDirect = this.shouldUseDirectElementOutput();
+
+    // Hidden <audio> element pumps WebRTC remote tracks in Chromium and provides direct
+    // Voice-Communication output when Talkback holds the mic open in DSP Bypass mode.
+    // Set muted BEFORE srcObject and play() to prevent any brief double-audio playback.
     const createEl = this.deps.createAudioElement ?? (() => document.createElement("audio"));
-    const audioEl = createEl();
-    audioEl.muted = true;
+    const audioEl = createEl() as HTMLAudioElement & {
+      playsInline?: boolean;
+      setSinkId?: (sinkId: string) => Promise<void>;
+    };
+    audioEl.muted = useDirect ? this.muted : true;
+    audioEl.volume = Math.min(1, Math.max(0, this.masterGain));
     audioEl.autoplay = true;
-    audioEl.style.display = "none";
+    audioEl.playsInline = true;
+    if (typeof audioEl.setAttribute === "function") {
+      audioEl.setAttribute("playsinline", "true");
+    }
+    if (audioEl.style) {
+      audioEl.style.position = "fixed";
+      audioEl.style.width = "1px";
+      audioEl.style.height = "1px";
+      audioEl.style.opacity = "0";
+      audioEl.style.pointerEvents = "none";
+    }
     audioEl.srcObject = stream;
+    if (this.outputDeviceId && typeof audioEl.setSinkId === "function") {
+      void audioEl.setSinkId(this.outputDeviceId).catch(() => undefined);
+    }
     if (
       typeof document !== "undefined" &&
       typeof Node !== "undefined" &&
@@ -442,6 +539,8 @@ export class HostAudioEngine {
     this.sinkAudioEl = audioEl;
     this.sourceNode = source;
     this.activeTrackId = track.id;
+    this.activeTrack = track;
+    this.syncOutputRouting();
   }
 
   detachRemoteTrack(trackId?: string): void {
@@ -464,6 +563,7 @@ export class HostAudioEngine {
     }
 
     this.activeTrackId = null;
+    this.activeTrack = null;
   }
 
   setMuted(muted: boolean): void {
@@ -471,12 +571,18 @@ export class HostAudioEngine {
     if (this.masterGainNode) {
       this.masterGainNode.gain.value = this.muted ? 0 : this.masterGain;
     }
+    if (this.sinkAudioEl) {
+      this.sinkAudioEl.muted = this.shouldUseDirectElementOutput() ? this.muted : true;
+    }
   }
 
   setMasterGain(value: number): void {
     this.masterGain = clampGain(value);
     if (this.masterGainNode) {
       this.masterGainNode.gain.value = this.muted ? 0 : this.masterGain;
+    }
+    if (this.sinkAudioEl) {
+      this.sinkAudioEl.volume = Math.min(1, Math.max(0, this.masterGain));
     }
   }
 

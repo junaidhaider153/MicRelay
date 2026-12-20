@@ -224,7 +224,7 @@ export function HostConsole({
     }
     // Always restore local host playback mute state & resume AudioContext if suspended.
     engineRef.current?.setMuted(mutedRef.current);
-    engineRef.current?.resumeIfSuspended();
+    engineRef.current?.ensurePlaybackActive?.();
   }, []);
 
   const cleanupForEndedRoom = useCallback(() => {
@@ -243,6 +243,7 @@ export function HostConsole({
       void audioRoom.disconnect().catch(() => undefined);
     }
 
+    engineRef.current?.setTalkbackActive?.(false);
     engineRef.current?.detachRemoteTrack();
     subscribedIdentityRef.current = null;
     ackedSessionIdRef.current = null;
@@ -639,6 +640,7 @@ export function HostConsole({
     stopHostTalkbackTransmit();
     talkbackEnabledRef.current = false;
     setTalkbackEnabled(false);
+    engineRef.current?.setTalkbackActive?.(false);
 
     const prevRoom = audioRoomRef.current;
     audioRoomRef.current = null;
@@ -683,16 +685,24 @@ export function HostConsole({
         },
         onAudioTrackSubscribed: ({ mediaStreamTrack, participantIdentity }) => {
           activeEngine.attachRemoteTrack(mediaStreamTrack);
+          activeEngine.setMuted(mutedRef.current || talkbackTransmittingRef.current);
+          activeEngine.ensurePlaybackActive?.();
           subscribedIdentityRef.current = participantIdentity;
           tryAckActiveSession();
         },
         onAudioTrackUnsubscribed: ({ participantIdentity }) => {
-          activeEngine.detachRemoteTrack();
+          // Guard against a late Turn #1 TrackUnsubscribed detaching Turn #2's active track.
           if (subscribedIdentityRef.current === participantIdentity) {
+            activeEngine.detachRemoteTrack();
             subscribedIdentityRef.current = null;
           }
         },
+        onRemoteAudioUnmuted: () => {
+          activeEngine.setMuted(mutedRef.current || talkbackTransmittingRef.current);
+          activeEngine.ensurePlaybackActive?.();
+        },
         onDisconnected: () => {
+          activeEngine.setTalkbackActive?.(false);
           activeEngine.detachRemoteTrack();
           subscribedIdentityRef.current = null;
           talkbackTransmittingRef.current = false;
@@ -750,12 +760,32 @@ export function HostConsole({
     if (talkbackEnabling) return;
 
     if (talkbackEnabledRef.current) {
-      stopHostTalkbackTransmit();
-      talkbackEnabledRef.current = false;
-      setTalkbackEnabled(false);
-      await room.disableTalkback?.().catch(() => undefined);
-      if (mountedRef.current) {
-        showToast("Host Talkback disabled");
+      setTalkbackEnabling(true);
+      setErrorMessage(null);
+      try {
+        stopHostTalkbackTransmit();
+        await room.disableTalkback?.();
+        engineRef.current?.setTalkbackActive?.(false);
+        engineRef.current?.setMuted(mutedRef.current);
+        engineRef.current?.ensurePlaybackActive?.();
+        talkbackEnabledRef.current = false;
+        if (mountedRef.current) {
+          setTalkbackEnabled(false);
+          showToast("Host Talkback disabled");
+        }
+      } catch (err) {
+        engineRef.current?.setTalkbackActive?.(false);
+        talkbackEnabledRef.current = false;
+        if (mountedRef.current) {
+          setTalkbackEnabled(false);
+          setErrorMessage(
+            err instanceof Error ? err.message : "Failed to disable Talkback cleanly"
+          );
+        }
+      } finally {
+        if (mountedRef.current) {
+          setTalkbackEnabling(false);
+        }
       }
       return;
     }
@@ -769,17 +799,22 @@ export function HostConsole({
     setErrorMessage(null);
     try {
       await room.enableTalkback();
-      // Mobile/Safari getUserMedia() can temporarily suspend an active Web AudioContext.
-      engineRef.current?.resumeIfSuspended();
       if (!mountedRef.current || audioRoomRef.current !== room) {
         await room.disableTalkback?.().catch(() => undefined);
         return;
       }
       talkbackEnabledRef.current = true;
       setTalkbackEnabled(true);
+      // Keep incoming attendee audio live while Talkback is armed (idle); only mute while holding PTT.
+      engineRef.current?.setTalkbackActive?.(true);
+      engineRef.current?.setMuted(mutedRef.current || talkbackTransmittingRef.current);
+      engineRef.current?.ensurePlaybackActive?.();
       showToast("Talkback armed (muted) — hold to reply");
     } catch (err) {
+      talkbackEnabledRef.current = false;
+      engineRef.current?.setTalkbackActive?.(false);
       if (mountedRef.current) {
+        setTalkbackEnabled(false);
         setErrorMessage(
           err instanceof Error
             ? `Unable to enable Talkback microphone: ${err.message}`
@@ -1320,7 +1355,9 @@ export function HostConsole({
                 }`}
               >
                 {talkbackEnabling
-                  ? "Arming Talkback…"
+                  ? talkbackEnabled
+                    ? "Disabling Talkback…"
+                    : "Arming Talkback…"
                   : talkbackEnabled
                     ? "Talkback: ON (Disable)"
                     : "Enable Talkback"}

@@ -161,6 +161,8 @@ interface FakeEngineSpies {
   setMasterGain: ReturnType<typeof vi.fn>;
   setMuted: ReturnType<typeof vi.fn>;
   resumeIfSuspended: ReturnType<typeof vi.fn>;
+  setTalkbackActive: ReturnType<typeof vi.fn>;
+  ensurePlaybackActive: ReturnType<typeof vi.fn>;
   setDspConfig: ReturnType<typeof vi.fn<(partial: Partial<HostDspConfig>) => HostDspConfig>>;
   isOutputSelectionSupported: ReturnType<typeof vi.fn<() => boolean>>;
   listAudioOutputDevices: ReturnType<typeof vi.fn<() => Promise<AudioOutputDevice[]>>>;
@@ -182,6 +184,8 @@ function createFakeEngine(opts?: {
   const setMasterGain = vi.fn();
   const setMuted = vi.fn();
   const resumeIfSuspended = vi.fn();
+  const setTalkbackActive = vi.fn();
+  const ensurePlaybackActive = vi.fn();
   const setDspConfig = vi.fn<(partial: Partial<HostDspConfig>) => HostDspConfig>((partial) => {
     currentDsp = { ...currentDsp, ...partial };
     return { ...currentDsp };
@@ -204,6 +208,8 @@ function createFakeEngine(opts?: {
     setMasterGain,
     setMuted,
     resumeIfSuspended,
+    setTalkbackActive,
+    ensurePlaybackActive,
     setDspConfig,
     isOutputSelectionSupported,
     listAudioOutputDevices,
@@ -219,6 +225,8 @@ function createFakeEngine(opts?: {
     setMasterGain,
     setMuted,
     resumeIfSuspended,
+    setTalkbackActive,
+    ensurePlaybackActive,
     setDspConfig,
     isOutputSelectionSupported,
     listAudioOutputDevices,
@@ -1271,25 +1279,63 @@ describe("HostConsole (T1.8)", () => {
     expect(setHostTransmitting).toHaveBeenLastCalledWith(true);
     expect(fakeEngine.setMuted).toHaveBeenLastCalledWith(true);
 
-    // Release -> stops transmitting and restores unmuted local playback + resumes AudioContext
+    // Release -> stops transmitting and restores unmuted local playback + ensures playback active
     fireEvent.pointerUp(pttBtn, { pointerId: 1 });
     expect(setHostTransmitting).toHaveBeenLastCalledWith(false);
     expect(fakeEngine.setMuted).toHaveBeenLastCalledWith(false);
-    expect(fakeEngine.resumeIfSuspended).toHaveBeenCalled();
+    expect(fakeEngine.ensurePlaybackActive).toHaveBeenCalled();
 
-    // While Talkback is enabled (idle/muted), incoming attendee audio still attaches cleanly to HostAudioEngine
-    const fakeAttendeeTrack = { id: "attendee-track-1" } as MediaStreamTrack;
+    // While Talkback is enabled (idle/muted), Turn #1 attendee audio attaches unmuted to HostAudioEngine
+    const fakeTurn1Track = { id: "attendee-track-1" } as MediaStreamTrack;
     act(() => {
       capturedHostAudioOpts?.onAudioTrackSubscribed({
-        mediaStreamTrack: fakeAttendeeTrack,
+        mediaStreamTrack: fakeTurn1Track,
         participantIdentity: "p_attendee.session1",
         trackSid: "TR_ATT_1",
       });
     });
-    expect(fakeEngine.attachRemoteTrack).toHaveBeenCalledWith(fakeAttendeeTrack);
+    expect(fakeEngine.attachRemoteTrack).toHaveBeenCalledWith(fakeTurn1Track);
+    expect(fakeEngine.setMuted).toHaveBeenLastCalledWith(false);
+
+    // Turn #2 arrives BEFORE late Turn #1 TrackUnsubscribed -> late Turn #1 unsubscribe MUST NOT detach Turn #2!
+    const fakeTurn2Track = { id: "attendee-track-2" } as MediaStreamTrack;
+    act(() => {
+      capturedHostAudioOpts?.onAudioTrackSubscribed({
+        mediaStreamTrack: fakeTurn2Track,
+        participantIdentity: "p_attendee.session2",
+        trackSid: "TR_ATT_2",
+      });
+      capturedHostAudioOpts?.onAudioTrackUnsubscribed({
+        participantIdentity: "p_attendee.session1",
+        trackSid: "TR_ATT_1",
+      });
+      capturedHostAudioOpts?.onRemoteAudioUnmuted?.({
+        participantIdentity: "p_attendee.session2",
+        trackSid: "TR_ATT_2",
+      });
+    });
+    expect(fakeEngine.attachRemoteTrack).toHaveBeenLastCalledWith(fakeTurn2Track);
+    expect(fakeEngine.detachRemoteTrack).not.toHaveBeenCalled();
+
+    // Disable -> Re-enable Talkback works cleanly without getting stuck on "Arming Talkback..."
+    fireEvent.click(toggleBtn);
+    await waitFor(() => {
+      expect(disableTalkback).toHaveBeenCalledTimes(1);
+      expect(fakeEngine.setTalkbackActive).toHaveBeenLastCalledWith(false);
+      expect(screen.queryByTestId("host-talkback-ptt")).toBeNull();
+    });
+
+    fireEvent.click(toggleBtn);
+    await waitFor(() => {
+      expect(enableTalkback).toHaveBeenCalledTimes(2);
+      expect(fakeEngine.setTalkbackActive).toHaveBeenLastCalledWith(true);
+      expect(screen.getByTestId("host-talkback-ptt")).toBeTruthy();
+    });
+
+    const pttBtn2 = screen.getByTestId("host-talkback-ptt");
 
     // Hold again -> window.blur immediately releases talkback
-    fireEvent.pointerDown(pttBtn, { pointerId: 2, button: 0, pointerType: "mouse" });
+    fireEvent.pointerDown(pttBtn2, { pointerId: 2, button: 0, pointerType: "mouse" });
     expect(setHostTransmitting).toHaveBeenLastCalledWith(true);
     act(() => {
       window.dispatchEvent(new Event("blur"));
@@ -1298,7 +1344,7 @@ describe("HostConsole (T1.8)", () => {
     expect(fakeEngine.setMuted).toHaveBeenLastCalledWith(false);
 
     // Hold again -> Spacebar immediately mutes talkback
-    fireEvent.pointerDown(pttBtn, { pointerId: 3, button: 0, pointerType: "mouse" });
+    fireEvent.pointerDown(pttBtn2, { pointerId: 3, button: 0, pointerType: "mouse" });
     expect(setHostTransmitting).toHaveBeenLastCalledWith(true);
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { code: "Space", bubbles: true }));
@@ -1306,7 +1352,7 @@ describe("HostConsole (T1.8)", () => {
     expect(setHostTransmitting).toHaveBeenLastCalledWith(false);
 
     // Hold again -> Host Panic Mute immediately cuts talkback AND keeps local output muted
-    fireEvent.pointerDown(pttBtn, { pointerId: 4, button: 0, pointerType: "mouse" });
+    fireEvent.pointerDown(pttBtn2, { pointerId: 4, button: 0, pointerType: "mouse" });
     expect(setHostTransmitting).toHaveBeenLastCalledWith(true);
     fireEvent.click(screen.getByRole("button", { name: /Host Panic Mute/i }));
     expect(setHostTransmitting).toHaveBeenLastCalledWith(false);

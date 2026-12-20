@@ -43,8 +43,11 @@ export interface ConnectHostReceiveOnlyOptions {
   token: string;
   /** Optional diagnostic flag (T3.2 Row 5): forces ICE relay-only (`TURN/TLS`) transport. */
   forceRelay?: boolean;
+  /** Optional timeout (ms) for Talkback publishTrack (defaults to 8000 ms). */
+  talkbackTimeoutMs?: number;
   onAudioTrackSubscribed: (event: RemoteAudioTrackEvent) => void;
   onAudioTrackUnsubscribed: (event: { participantIdentity: string; trackSid: string }) => void;
+  onRemoteAudioUnmuted?: (event: { participantIdentity: string; trackSid: string }) => void;
   onConnectionStateChanged?: (state: HostConnectionState) => void;
   onDisconnected?: () => void;
 }
@@ -113,6 +116,29 @@ export function primeAudioPlaybackForGesture(): void {
 
 function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === "AbortError";
+}
+
+const DEFAULT_TALKBACK_TIMEOUT_MS = 8_000;
+const DEFAULT_UNPUBLISH_TIMEOUT_MS = 5_000;
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  message: string
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(message));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 interface HostAudioSubscriptionCallbacks {
@@ -386,9 +412,16 @@ export async function connectHostReceiveOnly(
   let activeRemoteTrack: RemoteTrack | null = null;
   let talkbackTrack: LocalAudioTrack | null = null;
   let talkbackController: TransmitController | null = null;
+  let pendingDisable: Promise<void> | null = null;
+  let pendingEnable: Promise<void> | null = null;
   let disposed = false;
+  const talkbackTimeoutMs = options.talkbackTimeoutMs ?? DEFAULT_TALKBACK_TIMEOUT_MS;
 
-  const stopTalkbackLocal = async (): Promise<void> => {
+  const stopTalkbackLocal = (): Promise<void> => {
+    if (pendingDisable) {
+      return pendingDisable;
+    }
+
     const controller = talkbackController;
     const track = talkbackTrack;
     talkbackController = null;
@@ -397,23 +430,40 @@ export async function connectHostReceiveOnly(
     if (controller) {
       controller.markDisconnected();
     }
-    if (track) {
-      try {
-        await track.mute();
-      } catch {
-        // Ignore mute errors during teardown.
-      }
-      try {
-        await room.localParticipant.unpublishTrack(track, true);
-      } catch {
-        // Ignore unpublish errors if already disconnected.
-      }
-      try {
-        track.stop();
-      } catch {
-        // Ignore stop errors.
-      }
+
+    if (!track) {
+      return Promise.resolve();
     }
+
+    const run = (async () => {
+      try {
+        try {
+          await track.mute();
+        } catch {
+          // Ignore mute errors during teardown.
+        }
+        try {
+          await withTimeout(
+            room.localParticipant.unpublishTrack(track, true),
+            DEFAULT_UNPUBLISH_TIMEOUT_MS,
+            "Timed out unpublishing Talkback track"
+          );
+        } catch {
+          // Ignore unpublish errors/timeouts during teardown; always stop local track below.
+        }
+      } finally {
+        try {
+          track.stop();
+        } catch {
+          // Ignore stop errors.
+        }
+      }
+    })().finally(() => {
+      pendingDisable = null;
+    });
+
+    pendingDisable = run;
+    return run;
   };
 
   const handleTrackSubscribed = (
@@ -456,6 +506,19 @@ export async function connectHostReceiveOnly(
     });
   };
 
+  const handleTrackUnmuted = (publication: TrackPublication, participant: Participant) => {
+    if (publication.kind !== Track.Kind.Audio) {
+      return;
+    }
+    if (participant.identity === room.localParticipant.identity) {
+      return;
+    }
+    options.onRemoteAudioUnmuted?.({
+      participantIdentity: participant.identity,
+      trackSid: publication.trackSid,
+    });
+  };
+
   const handleConnectionStateChanged = (state: ConnectionState) => {
     options.onConnectionStateChanged?.(mapConnectionState(state));
   };
@@ -469,6 +532,7 @@ export async function connectHostReceiveOnly(
 
   room.on(RoomEvent.TrackSubscribed, handleTrackSubscribed);
   room.on(RoomEvent.TrackUnsubscribed, handleTrackUnsubscribed);
+  room.on(RoomEvent.TrackUnmuted, handleTrackUnmuted);
   room.on(RoomEvent.ConnectionStateChanged, handleConnectionStateChanged);
   room.on(RoomEvent.Disconnected, handleDisconnected);
 
@@ -483,6 +547,7 @@ export async function connectHostReceiveOnly(
     disposed = true;
     room.off(RoomEvent.TrackSubscribed, handleTrackSubscribed);
     room.off(RoomEvent.TrackUnsubscribed, handleTrackUnsubscribed);
+    room.off(RoomEvent.TrackUnmuted, handleTrackUnmuted);
     room.off(RoomEvent.ConnectionStateChanged, handleConnectionStateChanged);
     room.off(RoomEvent.Disconnected, handleDisconnected);
     await room.disconnect().catch(() => undefined);
@@ -502,51 +567,87 @@ export async function connectHostReceiveOnly(
       if (disposed) {
         throw new Error("Host audio room is disconnected");
       }
-      if (talkbackTrack && talkbackController) {
-        return;
+      if (pendingEnable) {
+        return pendingEnable;
       }
 
-      const constraints = buildSafeAudioConstraints();
-      const localTrack: LocalAudioTrack = await createLocalAudioTrack(constraints);
-      // Mute BEFORE publishing so arming Talkback produces zero open-mic blip.
-      await localTrack.mute();
-
-      if (disposed) {
-        localTrack.stop();
-        return;
-      }
-
-      try {
-        await room.localParticipant.publishTrack(localTrack, {
-          source: Track.Source.Microphone,
-          audioPreset: { maxBitrate: CAPTURE_DEFAULTS.opusTargetBitrateBps },
-          dtx: true,
-          red: true,
-          forceStereo: false,
-          stopMicTrackOnMute: false,
-        });
-      } catch (err) {
-        try {
-          await localTrack.mute();
-        } catch {
-          // Ignore.
+      const run = (async () => {
+        // Always wait for any previous disableTalkback() unpublishTrack to finish before
+        // publishing a new microphone track (prevents LiveKit renegotiation deadlocks).
+        if (pendingDisable) {
+          await pendingDisable;
         }
-        localTrack.stop();
-        throw err;
-      }
-
-      if (disposed) {
-        try {
-          await room.localParticipant.unpublishTrack(localTrack, true);
-        } catch {
-          // Ignore.
+        if (disposed) {
+          throw new Error("Host audio room is disconnected");
         }
-        localTrack.stop();
-        return;
-      }
+        if (talkbackTrack && talkbackController) {
+          return;
+        }
 
-      talkbackTrack = localTrack;
-      talkbackController = createTransmitController(localTrack);
+        const constraints = buildSafeAudioConstraints();
+        const localTrack: LocalAudioTrack = await withTimeout(
+          createLocalAudioTrack(constraints),
+          talkbackTimeoutMs,
+          "Timed out accessing Talkback microphone"
+        );
+        // Mute BEFORE publishing so arming Talkback produces zero open-mic blip.
+        await localTrack.mute();
+
+        if (disposed) {
+          localTrack.stop();
+          return;
+        }
+
+        try {
+          await withTimeout(
+            room.localParticipant.publishTrack(localTrack, {
+              source: Track.Source.Microphone,
+              audioPreset: { maxBitrate: CAPTURE_DEFAULTS.opusTargetBitrateBps },
+              dtx: true,
+              red: true,
+              forceStereo: false,
+              stopMicTrackOnMute: false,
+            }),
+            talkbackTimeoutMs,
+            "Timed out publishing Talkback microphone track"
+          );
+        } catch (err) {
+          try {
+            await localTrack.mute();
+          } catch {
+            // Ignore.
+          }
+          try {
+            await withTimeout(
+              room.localParticipant.unpublishTrack(localTrack, true),
+              2000,
+              "unpublish cleanup timeout"
+            );
+          } catch {
+            // Ignore cleanup errors.
+          }
+          localTrack.stop();
+          throw err;
+        }
+
+        if (disposed) {
+          try {
+            await room.localParticipant.unpublishTrack(localTrack, true);
+          } catch {
+            // Ignore.
+          }
+          localTrack.stop();
+          return;
+        }
+
+        talkbackTrack = localTrack;
+        talkbackController = createTransmitController(localTrack);
+      })().finally(() => {
+        pendingEnable = null;
+      });
+
+      pendingEnable = run;
+      return run;
     },
     setHostTransmitting: async (active: boolean) => {
       if (!talkbackController) {
@@ -563,6 +664,7 @@ export async function connectHostReceiveOnly(
       await stopTalkbackLocal();
       room.off(RoomEvent.TrackSubscribed, handleTrackSubscribed);
       room.off(RoomEvent.TrackUnsubscribed, handleTrackUnsubscribed);
+      room.off(RoomEvent.TrackUnmuted, handleTrackUnmuted);
       room.off(RoomEvent.ConnectionStateChanged, handleConnectionStateChanged);
       room.off(RoomEvent.Disconnected, handleDisconnected);
       await room.disconnect();
