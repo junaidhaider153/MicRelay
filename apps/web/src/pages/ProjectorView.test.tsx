@@ -281,6 +281,7 @@ describe("ProjectorView (T2.3)", () => {
       participantId: PARTICIPANT_ID,
       displayName: "Amina",
       seatLabel: "Row 1",
+      connectionState: "CONNECTED",
       requestType: "TEXT",
       textBody: "How does WebRTC handle packet loss in auditoriums?",
       status: "QUEUED",

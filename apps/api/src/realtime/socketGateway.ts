@@ -363,13 +363,21 @@ export class SocketGateway implements RoomBroadcaster {
         shouldBroadcastJoined = !hadActiveSocket && !hadGraceTimer;
       }
 
-      // Send authoritative initial snapshot (and participant:joined if newly connected).
+      // Send authoritative initial snapshot (and participant:joined / queue refresh if newly connected).
       void this.trackOp(
         (async () => {
           try {
             if (this.closed) return;
+            let transitionedFromDisconnected = false;
             if (actor.role === "PARTICIPANT") {
               const now = new Date();
+              const existingParticipant = await this.prisma.participant.findUnique({
+                where: { id: actor.participantId },
+                select: { connectionState: true },
+              });
+              transitionedFromDisconnected =
+                existingParticipant?.connectionState === "DISCONNECTED";
+
               await this.prisma.participant.updateMany({
                 where: {
                   id: actor.participantId,
@@ -384,10 +392,23 @@ export class SocketGateway implements RoomBroadcaster {
             }
 
             if (this.closed) return;
-            await this.sendSnapshotToSocket(socket, actor.roomId);
+            const snapshot = await this.getSnapshot(actor.roomId);
+            const snapshotEvent = RoomSnapshotEventSchema.parse({
+              ...this.createMeta(actor.roomId, snapshot.version),
+              snapshot,
+            });
+            socket.emit(ServerToClientEvents.ROOM_SNAPSHOT, snapshotEvent);
 
-            if (!this.closed && actor.role === "PARTICIPANT" && shouldBroadcastJoined) {
-              await this.broadcastParticipantJoined(actor.roomId, actor.participantId);
+            if (!this.closed && actor.role === "PARTICIPANT") {
+              if (shouldBroadcastJoined || transitionedFromDisconnected) {
+                await this.broadcastParticipantJoined(actor.roomId, actor.participantId);
+              }
+              if (
+                transitionedFromDisconnected &&
+                snapshot.queue.some((q) => q.participantId === actor.participantId)
+              ) {
+                this.emitQueueUpdated(actor.roomId, snapshot.version, snapshot.queue);
+              }
             }
           } catch (err) {
             if (!this.closed) {
@@ -726,6 +747,52 @@ export class SocketGateway implements RoomBroadcaster {
     }
   }
 
+  /**
+   * Boot-time presence reconciliation (MR-05, FR-21):
+   * Must run BEFORE accepting new Socket.IO connections. Marks every previously `CONNECTED`
+   * participant in non-ENDED rooms as `DISCONNECTED` and starts their disconnect-grace timer
+   * so stale attendees are never shown as online after a restart and their queued requests
+   * auto-cancel if they do not reconnect within `disconnect_grace_seconds`.
+   */
+  async reconcileBootPresence(): Promise<void> {
+    if (this.closed) return;
+    const now = new Date();
+
+    const staleParticipants = await this.prisma.participant.findMany({
+      where: {
+        connectionState: "CONNECTED",
+        room: {
+          status: { not: "ENDED" },
+        },
+      },
+      select: {
+        id: true,
+        roomId: true,
+      },
+    });
+
+    if (staleParticipants.length === 0) {
+      return;
+    }
+
+    await this.prisma.participant.updateMany({
+      where: {
+        id: { in: staleParticipants.map((p) => p.id) },
+        connectionState: "CONNECTED",
+      },
+      data: {
+        connectionState: "DISCONNECTED",
+        lastSeenAt: now,
+      },
+    });
+
+    for (const participant of staleParticipants) {
+      if (!this.isParticipantConnected(participant.id)) {
+        this.scheduleDisconnectGrace(participant.roomId, participant.id);
+      }
+    }
+  }
+
   private scheduleDisconnectGrace(roomId: string, participantId: string): void {
     this.cancelParticipantGraceTimer(participantId);
 
@@ -742,42 +809,137 @@ export class SocketGateway implements RoomBroadcaster {
               return;
             }
 
-            const updated = await this.prisma.participant.updateMany({
-              where: {
-                id: participantId,
-                roomId,
-                connectionState: "CONNECTED",
-              },
-              data: {
-                connectionState: "DISCONNECTED",
-                lastSeenAt: new Date(),
-              },
-            });
-
-            if (updated.count === 0 || this.closed || this.endedRooms.has(roomId)) {
-              return;
-            }
-
-            const [room, participantCount] = await Promise.all([
-              this.prisma.room.findUnique({
+            const now = new Date();
+            const outcome = await this.prisma.$transaction(async (tx) => {
+              const room = await tx.room.findUnique({
                 where: { id: roomId },
-                select: { version: true, status: true },
-              }),
-              this.prisma.participant.count({
-                where: { roomId, connectionState: "CONNECTED" },
-              }),
-            ]);
+                select: { status: true, spotlightRequestId: true },
+              });
+              if (!room || room.status === "ENDED") {
+                return null;
+              }
 
-            if (!room || room.status === "ENDED" || this.closed || this.endedRooms.has(roomId)) {
+              const participant = await tx.participant.findUnique({
+                where: { id: participantId },
+                select: { roomId: true, connectionState: true },
+              });
+              if (
+                !participant ||
+                participant.roomId !== roomId ||
+                participant.connectionState === "REMOVED" ||
+                participant.connectionState === "BANNED"
+              ) {
+                return null;
+              }
+
+              let transitionedToDisconnected = false;
+              if (participant.connectionState === "CONNECTED") {
+                const updated = await tx.participant.updateMany({
+                  where: {
+                    id: participantId,
+                    roomId,
+                    connectionState: "CONNECTED",
+                  },
+                  data: {
+                    connectionState: "DISCONNECTED",
+                    lastSeenAt: now,
+                  },
+                });
+                transitionedToDisconnected = updated.count > 0;
+              }
+
+              // FR-21 / MR-05: auto-cancel queued requests once disconnect grace expires.
+              const queuedRequests = await tx.speakerRequest.findMany({
+                where: {
+                  roomId,
+                  participantId,
+                  status: "QUEUED",
+                },
+                select: { id: true },
+              });
+
+              let cancelledCount = 0;
+              let clearedSpotlight = false;
+              if (queuedRequests.length > 0) {
+                const queuedIds = queuedRequests.map((r) => r.id);
+                const cancelled = await tx.speakerRequest.updateMany({
+                  where: {
+                    id: { in: queuedIds },
+                    status: "QUEUED",
+                  },
+                  data: {
+                    status: "CANCELLED",
+                    resolvedAt: now,
+                  },
+                });
+                cancelledCount = cancelled.count;
+                clearedSpotlight = Boolean(
+                  room.spotlightRequestId && queuedIds.includes(room.spotlightRequestId)
+                );
+
+                if (cancelledCount > 0) {
+                  await tx.room.update({
+                    where: { id: roomId },
+                    data: {
+                      ...(clearedSpotlight ? { spotlightRequestId: null } : {}),
+                      version: { increment: 1 },
+                      lastActivityAt: now,
+                    },
+                  });
+
+                  await tx.auditLog.create({
+                    data: {
+                      roomId,
+                      actorType: "SYSTEM",
+                      actorId: null,
+                      action: "QUEUE_REQUEST_CANCELLED",
+                      subjectId: participantId,
+                      metadata: {
+                        reason: "DISCONNECT_GRACE_EXPIRED",
+                        cancelledCount,
+                      },
+                    },
+                  });
+                }
+              }
+
+              return {
+                transitionedToDisconnected,
+                cancelledCount,
+                clearedSpotlight,
+              };
+            });
+
+            if (
+              !outcome ||
+              (!outcome.transitionedToDisconnected && outcome.cancelledCount === 0) ||
+              this.closed ||
+              this.endedRooms.has(roomId)
+            ) {
               return;
             }
 
-            const payload = ParticipantLeftPayloadSchema.parse({
-              ...this.createMeta(roomId, room.version),
-              participantId,
-              participantCount,
-            });
-            this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.PARTICIPANT_LEFT, payload);
+            const snapshot = await this.getSnapshot(roomId);
+            if (this.closed || this.endedRooms.has(roomId) || snapshot.status === "ENDED") {
+              return;
+            }
+
+            if (outcome.transitionedToDisconnected) {
+              const payload = ParticipantLeftPayloadSchema.parse({
+                ...this.createMeta(roomId, snapshot.version),
+                participantId,
+                participantCount: snapshot.participantCount,
+              });
+              this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.PARTICIPANT_LEFT, payload);
+            }
+
+            if (outcome.cancelledCount > 0) {
+              this.emitQueueUpdated(roomId, snapshot.version, snapshot.queue);
+            }
+
+            if (outcome.clearedSpotlight) {
+              this.emitSpotlightUpdated(roomId, snapshot.version, null);
+            }
           } catch (err) {
             if (!this.closed) {
               this.logger.error(

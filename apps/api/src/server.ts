@@ -64,6 +64,9 @@ async function start(): Promise<void> {
   if (realtime.reaperService) {
     await realtime.reaperService.boot();
   }
+  if (realtime.socketGateway) {
+    await realtime.socketGateway.reconcileBootPresence();
+  }
 
   realtime.httpServer.listen(env.API_PORT, () => {
     logger.info(

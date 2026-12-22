@@ -198,6 +198,7 @@ export const QueueItemSchema = z.object({
   participantId: z.string().uuid(),
   displayName: z.string(),
   seatLabel: z.string().nullable(),
+  connectionState: ParticipantConnectionStateSchema,
   requestType: RequestTypeSchema,
   textBody: z.string().nullable(),
   status: RequestStatusSchema,

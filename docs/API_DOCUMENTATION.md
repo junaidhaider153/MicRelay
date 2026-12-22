@@ -106,13 +106,13 @@ Clients connect with `auth: { token: hostToken | participantToken, roomId }`. Th
 | :--- | :--- | :--- | :--- |
 | `room:join` | Client -> Server | `{ roomId }` | Joins authenticated control room; triggers immediate `room:snapshot`. |
 | `room:snapshot:request` | Client -> Server | `{ roomId }` | Called after every Socket.IO reconnect to reconcile state. |
-| `room:snapshot` | Server -> Client | `RoomSnapshotEventSchema` | Complete authoritative room, queue, activeSpeaker, and `roomStateVersion`. |
+| `room:snapshot` | Server -> Client | `RoomSnapshotEventSchema` | Complete authoritative room, queue (each `QueueItem` includes `connectionState` so the host can display `"Offline"` and disable approval for disconnected rows), activeSpeaker, and `roomStateVersion`. |
 | `participant:joined` | Server -> Room | `EventEnvelopeMeta + ParticipantSummary` | Updates live attendee counter on Host Console & Projector. |
-| `participant:left` | Server -> Room | `EventEnvelopeMeta + { participantId }` | Presence update after disconnect grace check. |
+| `participant:left` | Server -> Room | `EventEnvelopeMeta + { participantId }` | Presence update after disconnect grace check. At server boot (before listening), stale `CONNECTED` participants are reset to `DISCONNECTED` and placed into the grace window. |
 | `queue:raise-hand` | Client -> Server | `{ idempotencyKey }` | Shorthand control event delegating to `queueService.createRequest(VOICE)`. |
 | `queue:submit-text` | Client -> Server | `{ idempotencyKey, textBody }` | Shorthand control event delegating to `queueService.createRequest(TEXT)`. |
 | `queue:cancel` | Client -> Server | `{ requestId }` | Withdraws pending request. |
-| `queue:updated` | Server -> Room | `QueueUpdatedPayloadSchema` | Broadcast ONLY after PostgreSQL commit. |
+| `queue:updated` | Server -> Room | `QueueUpdatedPayloadSchema` | Broadcast ONLY after PostgreSQL commit (including when FR-21 disconnect grace expires and auto-cancels an offline attendee's `QUEUED` requests). |
 | `speaker:approved` | Server -> Room | `SpeakerApprovedPublicPayloadSchema` | Public room announcement (display name, seat, slot duration). **Schema contains ZERO token/URL fields.** |
 | `speaker:grant` | Server -> Private Socket | `SpeakerApprovedPrivatePayloadSchema` | **Emitted EXCLUSIVELY to `participant:<id>`.** Carries short-TTL (`<=180s`) `livekitToken`, `livekitUrl`, `tokenExpiresAt`, and `armDeadlineAt` (arm the mic before this). |
 | `spotlight:updated` | Server -> Room | `SpotlightUpdatedPayloadSchema` | Updates or clears spotlighted `TEXT` question on Projector Mode. |

@@ -95,6 +95,7 @@ export class QueueService {
     participant: {
       displayName: string;
       seatLabel: string | null;
+      connectionState: "CONNECTED" | "DISCONNECTED" | "REMOVED" | "BANNED";
     };
   }): QueueItem {
     return QueueItemSchema.parse({
@@ -102,6 +103,7 @@ export class QueueService {
       participantId: row.participantId,
       displayName: row.participant.displayName,
       seatLabel: row.participant.seatLabel,
+      connectionState: row.participant.connectionState,
       requestType: row.requestType,
       textBody: row.textBody,
       status: row.status,
@@ -126,7 +128,7 @@ export class QueueService {
         },
         include: {
           participant: {
-            select: { displayName: true, seatLabel: true },
+            select: { displayName: true, seatLabel: true, connectionState: true },
           },
         },
       });
@@ -171,7 +173,7 @@ export class QueueService {
           },
           include: {
             participant: {
-              select: { displayName: true, seatLabel: true },
+              select: { displayName: true, seatLabel: true, connectionState: true },
             },
           },
         });

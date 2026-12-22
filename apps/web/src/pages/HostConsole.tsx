@@ -1777,6 +1777,11 @@ export function HostConsole({
                               ({item.seatLabel})
                             </span>
                           )}
+                          {item.connectionState !== "CONNECTED" && (
+                            <span className="mr-pill mr-pill-coral px-2 py-0 text-[10px]">
+                              Offline
+                            </span>
+                          )}
                           {item.status !== "QUEUED" && (
                             <span className="mr-pill mr-pill-blue px-2 py-0 text-[10px]">
                               {item.status}
@@ -1788,8 +1793,18 @@ export function HostConsole({
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={approveDisabled || item.status !== "QUEUED"}
-                        title={!audioReady && !isEnded ? "Start the audio engine first" : undefined}
+                        disabled={
+                          approveDisabled ||
+                          item.status !== "QUEUED" ||
+                          item.connectionState !== "CONNECTED"
+                        }
+                        title={
+                          item.connectionState !== "CONNECTED"
+                            ? "Attendee is offline"
+                            : !audioReady && !isEnded
+                              ? "Start the audio engine first"
+                              : undefined
+                        }
                         onClick={() => void handleApprove(item.id)}
                         className="mr-btn mr-btn-navy mr-btn-sm px-3 py-1.5 text-xs"
                       >

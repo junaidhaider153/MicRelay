@@ -414,4 +414,155 @@ describe("Socket.IO reconnect & snapshot reconciliation (T2.1)", () => {
     );
     expect(endedErr.data).toEqual({ code: "ROOM_ENDED" });
   });
+
+  it("auto-cancels QUEUED requests and broadcasts queue:updated when disconnect grace expires (FR-21 / MR-05)", async () => {
+    const { server, baseUrl, authService } = await startTestServer({
+      disconnectGraceMsOverride: 120,
+    });
+    const seeded = await seedRoom(authService, "REC05");
+
+    const hostSock = connectSocket(baseUrl, { token: seeded.hostToken, roomId: seeded.room.id });
+    await waitForEvent(hostSock, ServerToClientEvents.ROOM_SNAPSHOT);
+
+    const partSock = connectSocket(baseUrl, {
+      token: seeded.participantToken,
+      roomId: seeded.room.id,
+    });
+    await waitForEvent(partSock, ServerToClientEvents.ROOM_SNAPSHOT);
+
+    // Participant raises hand (VOICE)
+    const reqRes = await request(server.app)
+      .post(`/api/v1/rooms/${seeded.room.id}/requests`)
+      .set("Authorization", `Bearer ${seeded.participantToken}`)
+      .send({ idempotencyKey: crypto.randomUUID(), requestType: "VOICE" });
+    expect(reqRes.status).toBe(201);
+    const voiceReqId = (reqRes.body as { request: { id: string } }).request.id;
+
+    // Wait for initial queue:updated containing the queued hand raise
+    await new Promise((r) => setTimeout(r, 40));
+
+    const leftPromise = waitForEvent<{ participantId: string; participantCount: number }>(
+      hostSock,
+      ServerToClientEvents.PARTICIPANT_LEFT,
+      2000
+    );
+    const queueUpdatedPromise = waitForEvent<{ queue: Array<{ id: string }> }>(
+      hostSock,
+      ServerToClientEvents.QUEUE_UPDATED,
+      2000
+    );
+
+    // Participant disconnects and stays offline past 120ms grace
+    partSock.disconnect();
+
+    const [leftEv, queueEv] = await Promise.all([leftPromise, queueUpdatedPromise]);
+    expect(leftEv.participantId).toBe(seeded.participant.id);
+    expect(leftEv.participantCount).toBe(0);
+    expect(queueEv.queue.some((q) => q.id === voiceReqId)).toBe(false);
+
+    const [dbPart, dbReq] = await Promise.all([
+      db.prisma.participant.findUnique({ where: { id: seeded.participant.id } }),
+      db.prisma.speakerRequest.findUnique({ where: { id: voiceReqId } }),
+    ]);
+    expect(dbPart?.connectionState).toBe("DISCONNECTED");
+    expect(dbReq?.status).toBe("CANCELLED");
+    expect(dbReq?.resolvedAt).not.toBeNull();
+  });
+
+  it("resets stale CONNECTED participants to DISCONNECTED at boot, preserves reconnecting attendees, and cancels unreturned queued requests (MR-05)", async () => {
+    const { server, baseUrl, authService } = await startTestServer({
+      disconnectGraceMsOverride: 250,
+    });
+    const seeded = await seedRoom(authService, "REC06");
+
+    // Seed a second CONNECTED participant in the same room
+    const expiresAt = new Date(Date.now() + 3_600_000);
+    const participant2 = await db.prisma.participant.create({
+      data: {
+        roomId: seeded.room.id,
+        displayName: "Zara",
+        livekitIdentity: `p_rec2_${crypto.randomUUID().slice(0, 8)}`,
+        connectionState: "CONNECTED",
+        expiresAt,
+      },
+    });
+    const token2 = await authService.signParticipantToken(
+      participant2.id,
+      seeded.room.id,
+      expiresAt
+    );
+
+    // Both participants have QUEUED voice requests before simulated server restart
+    const [req1, req2] = await Promise.all([
+      db.prisma.speakerRequest.create({
+        data: {
+          roomId: seeded.room.id,
+          participantId: seeded.participant.id,
+          requestType: "VOICE",
+          status: "QUEUED",
+          sequenceNo: 1,
+          idempotencyKey: crypto.randomUUID(),
+        },
+      }),
+      db.prisma.speakerRequest.create({
+        data: {
+          roomId: seeded.room.id,
+          participantId: participant2.id,
+          requestType: "VOICE",
+          status: "QUEUED",
+          sequenceNo: 2,
+          idempotencyKey: crypto.randomUUID(),
+        },
+      }),
+    ]);
+
+    // Simulate server boot reconciliation BEFORE clients connect
+    await server.socketGateway!.reconcileBootPresence();
+
+    // Immediately after boot, both participants are DISCONNECTED and queue items report connectionState: "DISCONNECTED"
+    const hostSock = connectSocket(baseUrl, { token: seeded.hostToken, roomId: seeded.room.id });
+    const bootSnap = RoomSnapshotEventSchema.parse(
+      await waitForEvent<unknown>(hostSock, ServerToClientEvents.ROOM_SNAPSHOT)
+    ).snapshot;
+
+    expect(bootSnap.participantCount).toBe(0);
+    expect(bootSnap.queue).toHaveLength(2);
+    expect(bootSnap.queue.every((q) => q.connectionState === "DISCONNECTED")).toBe(true);
+
+    // Participant 2 reconnects within the 250ms grace period -> returns CONNECTED and stays queued
+    const part2Sock = connectSocket(baseUrl, { token: token2, roomId: seeded.room.id });
+    await waitForEvent(part2Sock, ServerToClientEvents.ROOM_SNAPSHOT);
+
+    // Wait for Participant 1's boot grace timer to expire -> Participant 1's QUEUED request is cancelled
+    const finalQueue = await new Promise<Array<{ id: string; connectionState: string }>>(
+      (resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("Timed out waiting for post-boot grace cancellation queue:updated")),
+          2000
+        );
+        hostSock.on(ServerToClientEvents.QUEUE_UPDATED, (ev) => {
+          if (!ev.queue.some((q) => q.id === req1.id)) {
+            clearTimeout(timer);
+            resolve(ev.queue);
+          }
+        });
+      }
+    );
+
+    expect(finalQueue).toHaveLength(1);
+    expect(finalQueue[0]?.id).toBe(req2.id);
+    expect(finalQueue[0]?.connectionState).toBe("CONNECTED");
+
+    const [dbP1, dbP2, dbReq1, dbReq2] = await Promise.all([
+      db.prisma.participant.findUnique({ where: { id: seeded.participant.id } }),
+      db.prisma.participant.findUnique({ where: { id: participant2.id } }),
+      db.prisma.speakerRequest.findUnique({ where: { id: req1.id } }),
+      db.prisma.speakerRequest.findUnique({ where: { id: req2.id } }),
+    ]);
+
+    expect(dbP1?.connectionState).toBe("DISCONNECTED");
+    expect(dbReq1?.status).toBe("CANCELLED");
+    expect(dbP2?.connectionState).toBe("CONNECTED");
+    expect(dbReq2?.status).toBe("QUEUED");
+  });
 });

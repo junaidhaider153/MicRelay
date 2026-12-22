@@ -34,6 +34,7 @@ function makeQueueItems(): QueueItem[] {
       participantId: PARTICIPANT_1,
       displayName: "Zainab",
       seatLabel: "Row 3",
+      connectionState: "CONNECTED",
       requestType: "VOICE",
       textBody: null,
       status: "QUEUED",
@@ -45,6 +46,7 @@ function makeQueueItems(): QueueItem[] {
       participantId: PARTICIPANT_2,
       displayName: "طارق",
       seatLabel: null,
+      connectionState: "CONNECTED",
       requestType: "TEXT",
       textBody: "Will slides be shared after the seminar?",
       status: "QUEUED",
@@ -737,6 +739,7 @@ describe("HostConsole (T1.8)", () => {
       participantId: PARTICIPANT_2,
       displayName: "طارق",
       seatLabel: null,
+      connectionState: "CONNECTED",
       requestType: "VOICE",
       textBody: null,
       status: "QUEUED",
@@ -1481,5 +1484,73 @@ describe("HostConsole (T1.8)", () => {
       expect(approveBtn.disabled).toBe(true);
       expect(screen.getByText(/Start the audio engine first/i)).toBeTruthy();
     });
+  });
+
+  it("shows 'Offline' and disables Approve only for disconnected queue rows (MR-05)", async () => {
+    const offlineVoice: QueueItem = {
+      id: "77777777-7777-4777-8777-777777777777",
+      participantId: PARTICIPANT_2,
+      displayName: "Bilal",
+      seatLabel: "Row 5",
+      connectionState: "DISCONNECTED",
+      requestType: "VOICE",
+      textBody: null,
+      status: "QUEUED",
+      sequenceNo: 2,
+      requestedAt: "2026-12-20T10:01:30.000Z",
+    };
+    const api = createMockApiClient(
+      makeSnapshot({ queue: [makeQueueItems()[0]!, offlineVoice] })
+    );
+    const fakeEngine = createFakeEngine();
+    const connectHostAudio = vi
+      .fn()
+      .mockResolvedValue({ disconnect: vi.fn().mockResolvedValue(undefined) });
+    const connectSocket = vi.fn(
+      (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
+        cbs.onStatusChange?.("connected");
+        return {
+          requestSnapshot: vi.fn(),
+          emitCut: vi.fn(),
+          emitHostLevel: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      }
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/host/${ROOM_ID}`]}>
+        <Routes>
+          <Route
+            path="/host/:roomId"
+            element={
+              <HostConsole
+                apiClient={api}
+                createEngine={() => fakeEngine.engine}
+                connectHostAudio={connectHostAudio}
+                connectSocket={connectSocket}
+              />
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Bilal")).toBeTruthy();
+    });
+
+    // Start Audio Engine so online rows become approvable
+    fireEvent.click(screen.getByRole("button", { name: /Start Audio Engine/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Audio Ready")).toBeTruthy();
+    });
+
+    expect(screen.getByText("Offline")).toBeTruthy();
+    const approveButtons = screen.getAllByRole<HTMLButtonElement>("button", { name: /^Approve$/i });
+    expect(approveButtons).toHaveLength(2);
+    // Row 0 (Zainab, CONNECTED) is enabled; Row 1 (Bilal, DISCONNECTED) is disabled
+    expect(approveButtons[0]!.disabled).toBe(false);
+    expect(approveButtons[1]!.disabled).toBe(true);
   });
 });

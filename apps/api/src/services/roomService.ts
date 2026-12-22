@@ -422,7 +422,7 @@ export class RoomService {
         orderBy: { sequenceNo: "asc" },
         include: {
           participant: {
-            select: { displayName: true, seatLabel: true },
+            select: { displayName: true, seatLabel: true, connectionState: true },
           },
         },
       }),
@@ -431,7 +431,7 @@ export class RoomService {
             where: { id: room.spotlightRequestId },
             include: {
               participant: {
-                select: { displayName: true, seatLabel: true },
+                select: { displayName: true, seatLabel: true, connectionState: true },
               },
             },
           })
@@ -443,6 +443,7 @@ export class RoomService {
       participantId: row.participantId,
       displayName: row.participant.displayName,
       seatLabel: row.participant.seatLabel,
+      connectionState: row.participant.connectionState,
       requestType: row.requestType,
       textBody: row.textBody,
       status: row.status,
