@@ -1128,4 +1128,90 @@ describe("JoinRoom mobile attendee view (T1.9)", () => {
       expect(screen.getByText(/This room has ended/i)).toBeTruthy();
     });
   });
+
+  it("updates attendee queue position and own requests from compact queue:position events without full queue:updated (MR-08)", async () => {
+    saveParticipantSession(ROOM_ID, {
+      participantId: PARTICIPANT_ID,
+      participantToken: PARTICIPANT_TOKEN,
+      displayName: "Zainab",
+    });
+
+    const myVoice: QueueItem = {
+      id: MY_VOICE_REQ_ID,
+      participantId: PARTICIPANT_ID,
+      displayName: "Zainab",
+      seatLabel: null,
+      connectionState: "CONNECTED",
+      requestType: "VOICE",
+      textBody: null,
+      status: "QUEUED",
+      sequenceNo: 2,
+      requestedAt: "2026-12-20T10:00:10.000Z",
+    };
+
+    const api = createMockApiClient(makeLookup(), makeSnapshot({ version: 2, queue: [] }));
+    let capturedSocketCbs: ControlSocketCallbacks | null = null;
+    const connectSocket = vi.fn(
+      (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
+        capturedSocketCbs = cbs;
+        cbs.onStatusChange?.("connected");
+        return {
+          requestSnapshot: vi.fn(),
+          emitCut: vi.fn(),
+          emitHostLevel: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      }
+    );
+
+    render(
+      <MemoryRouter initialEntries={["/join/K7M4P9"]}>
+        <Routes>
+          <Route
+            path="/join/:code"
+            element={<JoinRoom apiClient={api} connectSocket={connectSocket} />}
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Raise Hand to Speak/i })).toBeTruthy();
+      expect(capturedSocketCbs).not.toBeNull();
+    });
+
+    // Server sends compact queue:position placing Zainab at #2
+    act(() => {
+      capturedSocketCbs!.onQueuePosition?.({
+        voiceRank: 2,
+        totalVoiceQueued: 5,
+        myRequests: [myVoice],
+        roomStateVersion: 5,
+      });
+    });
+    expect(screen.getByTestId("queue-rank").textContent).toBe("In Queue — Position #2");
+
+    // Person ahead is approved -> server sends compact queue:position advancing Zainab to #1
+    act(() => {
+      capturedSocketCbs!.onQueuePosition?.({
+        voiceRank: 1,
+        totalVoiceQueued: 4,
+        myRequests: [myVoice],
+        roomStateVersion: 6,
+      });
+    });
+    expect(screen.getByTestId("queue-rank").textContent).toBe("In Queue — Position #1");
+
+    // Request rejected/cancelled -> server sends voiceRank=0, myRequests=[]
+    act(() => {
+      capturedSocketCbs!.onQueuePosition?.({
+        voiceRank: 0,
+        totalVoiceQueued: 3,
+        myRequests: [],
+        roomStateVersion: 7,
+      });
+    });
+    expect(screen.queryByTestId("queue-rank")).toBeNull();
+    expect(screen.getByRole("button", { name: /Raise Hand to Speak/i })).toBeTruthy();
+  });
 });

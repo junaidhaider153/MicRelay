@@ -4,6 +4,7 @@ import {
   ControlErrorPayloadSchema,
   ParticipantJoinedPayloadSchema,
   ParticipantLeftPayloadSchema,
+  QueuePositionPayloadSchema,
   QueueUpdatedPayloadSchema,
   RoomEndedPayloadSchema,
   RoomLockedPayloadSchema,
@@ -88,6 +89,12 @@ export interface ControlSocketCallbacks {
   onSnapshot?: (snapshot: RoomSnapshot) => void;
   onParticipantCountChange?: (participantCount: number, version: number) => void;
   onQueueUpdated?: (queue: QueueItem[], version: number) => void;
+  onQueuePosition?: (payload: {
+    voiceRank: number;
+    totalVoiceQueued: number;
+    myRequests: QueueItem[];
+    roomStateVersion: number;
+  }) => void;
   onSpeakerApprovedPublic?: (payload: {
     sessionId: string;
     participantId: string;
@@ -132,6 +139,12 @@ export interface ControlSocketCallbacks {
 export interface ControlSocketOptions {
   ioFactory?: typeof io;
   fallbackSnapshotDelayMs?: number;
+  /**
+   * When `false`, skips automatic `room:snapshot:request` on non-contiguous `roomStateVersion`
+   * jumps (used by attendee/projector sockets whose streams intentionally omit irrelevant queue
+   * mutations under MR-08; full snapshots still reconcile on connect/reconnect/online).
+   */
+  resyncOnVersionGap?: boolean;
 }
 
 export interface ControlSocketHandle {
@@ -150,6 +163,7 @@ export function connectControlSocket(
   const createSocket = options.ioFactory ?? io;
   const fallbackDelayMs =
     options.fallbackSnapshotDelayMs ?? RECONNECT_POLICY.fallbackSnapshotDelayMs;
+  const resyncOnVersionGap = options.resyncOnVersionGap ?? true;
 
   let lastVersion = 0;
   let hasConnectedOnce = false;
@@ -186,11 +200,19 @@ export function connectControlSocket(
     socket.io.opts.reconnection = false;
   };
 
-  const checkVersion = (incomingVersion: number): boolean => {
+  const checkVersion = (
+    incomingVersion: number,
+    opts?: { allowCoalescedJump?: boolean }
+  ): boolean => {
     if (incomingVersion < lastVersion) {
       return false; // Discard stale out-of-order frame
     }
-    if (lastVersion > 0 && incomingVersion > lastVersion + 1) {
+    if (
+      resyncOnVersionGap &&
+      !opts?.allowCoalescedJump &&
+      lastVersion > 0 &&
+      incomingVersion > lastVersion + 1
+    ) {
       // Version gap detected: request authoritative snapshot resync without burning bucket repeatedly
       requestSnapshotOnce();
     }
@@ -277,8 +299,20 @@ export function connectControlSocket(
   socket.on(ServerToClientEvents.QUEUE_UPDATED, (raw) => {
     const parsed = QueueUpdatedPayloadSchema.safeParse(raw);
     if (!parsed.success) return;
-    if (!checkVersion(parsed.data.roomStateVersion)) return;
+    if (!checkVersion(parsed.data.roomStateVersion, { allowCoalescedJump: true })) return;
     callbacks.onQueueUpdated?.(parsed.data.queue, parsed.data.roomStateVersion);
+  });
+
+  socket.on(ServerToClientEvents.QUEUE_POSITION, (raw) => {
+    const parsed = QueuePositionPayloadSchema.safeParse(raw);
+    if (!parsed.success) return;
+    if (!checkVersion(parsed.data.roomStateVersion, { allowCoalescedJump: true })) return;
+    callbacks.onQueuePosition?.({
+      voiceRank: parsed.data.voiceRank,
+      totalVoiceQueued: parsed.data.totalVoiceQueued,
+      myRequests: parsed.data.myRequests,
+      roomStateVersion: parsed.data.roomStateVersion,
+    });
   });
 
   socket.on(ServerToClientEvents.SPEAKER_APPROVED, (raw) => {

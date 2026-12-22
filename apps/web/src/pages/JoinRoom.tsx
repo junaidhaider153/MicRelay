@@ -1,5 +1,6 @@
 import {
   LIMITS,
+  type QueueItem,
   type RoomLookupResponse,
   type RoomSnapshot,
   type SessionEndReason,
@@ -44,7 +45,8 @@ export interface JoinRoomProps {
   connectSocket?: (
     roomId: string,
     token: string,
-    callbacks: ControlSocketCallbacks
+    callbacks: ControlSocketCallbacks,
+    options?: { resyncOnVersionGap?: boolean }
   ) => ControlSocketHandle;
 }
 
@@ -140,6 +142,11 @@ export function JoinRoom({
   const [loadingRoom, setLoadingRoom] = useState(true);
   const [participant, setParticipant] = useState<StoredParticipantSession | null>(null);
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
+  const [queuePositionOverride, setQueuePositionOverride] = useState<{
+    voiceRank: number;
+    myRequests: QueueItem[];
+    version: number;
+  } | null>(null);
   const [socketStatus, setSocketStatus] = useState<SocketConnectionStatus>("disconnected");
 
   // Step 1 form fields
@@ -554,6 +561,7 @@ export function JoinRoom({
       },
       onSnapshot: (snap) => {
         if (!mountedRef.current) return;
+        setQueuePositionOverride(null);
         setSnapshot((prev) => reconcileSnapshot(prev, snap));
         if (snap.status === "ENDED") {
           handleTerminalRoomEnd(roomId);
@@ -576,7 +584,13 @@ export function JoinRoom({
       },
       onQueueUpdated: (queue, version) => {
         if (!mountedRef.current) return;
+        setQueuePositionOverride(null);
         setSnapshot((prev) => (prev ? { ...prev, queue, version } : prev));
+      },
+      onQueuePosition: ({ voiceRank, myRequests, roomStateVersion }) => {
+        if (!mountedRef.current) return;
+        setQueuePositionOverride({ voiceRank, myRequests, version: roomStateVersion });
+        setSnapshot((prev) => (prev ? { ...prev, version: roomStateVersion } : prev));
       },
       onSpeakerApprovedPublic: (ev) => {
         if (!mountedRef.current) return;
@@ -731,7 +745,8 @@ export function JoinRoom({
         }
         setErrorMessage(err.message);
       },
-    });
+    },
+    { resyncOnVersionGap: false });
     socketRef.current = socket;
 
     return () => {
@@ -794,7 +809,10 @@ export function JoinRoom({
           requestType: "VOICE",
         }
       );
-      if (mountedRef.current) setSnapshot(nextSnap);
+      if (mountedRef.current) {
+        setQueuePositionOverride(null);
+        setSnapshot(nextSnap);
+      }
     } catch (err) {
       if (!mountedRef.current) return;
       if (err instanceof ApiClientError && err.code === "PARTICIPANT_REMOVED") {
@@ -834,6 +852,7 @@ export function JoinRoom({
         }
       );
       if (mountedRef.current) {
+        setQueuePositionOverride(null);
         setSnapshot(nextSnap);
         setTextQuestion("");
         setNoticeMessage("Question sent to the host.");
@@ -857,7 +876,10 @@ export function JoinRoom({
         participant.participantToken,
         requestId
       );
-      if (mountedRef.current) setSnapshot(nextSnap);
+      if (mountedRef.current) {
+        setQueuePositionOverride(null);
+        setSnapshot(nextSnap);
+      }
     } catch (err) {
       if (!mountedRef.current) return;
       setErrorMessage(err instanceof Error ? err.message : "Unable to cancel request");
@@ -1022,6 +1044,7 @@ export function JoinRoom({
         generateIdempotencyKey()
       );
       if (mountedRef.current) {
+        setQueuePositionOverride(null);
         setSnapshot(nextSnap);
         setNoticeMessage("You finished speaking. Thanks for your question!");
         if (wantsRemoteListenRef.current && nextSnap.status !== "ENDED") {
@@ -1036,25 +1059,28 @@ export function JoinRoom({
     }
   };
 
-  // Compute queue rank & active state
+  // Compute queue rank & active state (prefers compact `queue:position` when newer/equal to snapshot, MR-08)
   const myParticipantId = participant?.participantId ?? null;
+  const useCompactQueue =
+    queuePositionOverride !== null && queuePositionOverride.version >= (snapshot?.version ?? 0);
   const queuedVoice = (snapshot?.queue ?? []).filter(
     (item) => item.requestType === "VOICE" && item.status === "QUEUED"
   );
   const myVoiceRequest = myParticipantId
-    ? (snapshot?.queue ?? []).find(
+    ? (useCompactQueue ? queuePositionOverride.myRequests : (snapshot?.queue ?? [])).find(
         (item) =>
           item.participantId === myParticipantId &&
           item.requestType === "VOICE" &&
           (item.status === "QUEUED" || item.status === "APPROVED" || item.status === "SPEAKING")
       ) ?? null
     : null;
-  const myVoiceRank =
-    myVoiceRequest && myVoiceRequest.status === "QUEUED"
+  const myVoiceRank = useCompactQueue
+    ? queuePositionOverride.voiceRank
+    : myVoiceRequest && myVoiceRequest.status === "QUEUED"
       ? queuedVoice.findIndex((item) => item.id === myVoiceRequest.id) + 1
       : 0;
   const myTextRequests = myParticipantId
-    ? (snapshot?.queue ?? []).filter(
+    ? (useCompactQueue ? queuePositionOverride.myRequests : (snapshot?.queue ?? [])).filter(
         (item) =>
           item.participantId === myParticipantId &&
           item.requestType === "TEXT" &&

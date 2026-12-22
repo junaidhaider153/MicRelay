@@ -430,7 +430,12 @@ describe("Socket.IO reconnect & snapshot reconciliation (T2.1)", () => {
     });
     await waitForEvent(partSock, ServerToClientEvents.ROOM_SNAPSHOT);
 
-    // Participant raises hand (VOICE)
+    // Participant raises hand (VOICE) and wait deterministically for initial coalesced queue:updated
+    const initialQueuePromise = waitForEvent<{ queue: Array<{ id: string }> }>(
+      hostSock,
+      ServerToClientEvents.QUEUE_UPDATED,
+      2000
+    );
     const reqRes = await request(server.app)
       .post(`/api/v1/rooms/${seeded.room.id}/requests`)
       .set("Authorization", `Bearer ${seeded.participantToken}`)
@@ -438,8 +443,8 @@ describe("Socket.IO reconnect & snapshot reconciliation (T2.1)", () => {
     expect(reqRes.status).toBe(201);
     const voiceReqId = (reqRes.body as { request: { id: string } }).request.id;
 
-    // Wait for initial queue:updated containing the queued hand raise
-    await new Promise((r) => setTimeout(r, 40));
+    const initialQueueEv = await initialQueuePromise;
+    expect(initialQueueEv.queue.some((q) => q.id === voiceReqId)).toBe(true);
 
     const leftPromise = waitForEvent<{ participantId: string; participantCount: number }>(
       hostSock,

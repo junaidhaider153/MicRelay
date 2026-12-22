@@ -313,4 +313,60 @@ describe("ProjectorView (T2.3)", () => {
     expect(window.sessionStorage.getItem(projectorStorageKey(ROOM_ID))).toBeNull();
     expect(socketDisconnect).toHaveBeenCalled();
   });
+
+  it("updates waiting hands count from compact queue:position without receiving full queue:updated (MR-08)", async () => {
+    const api = createMockApiClient(makeSnapshot({ version: 2, queue: [] }));
+    let capturedCbs: ControlSocketCallbacks | null = null;
+    const connectSocket = vi.fn(
+      (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
+        capturedCbs = cbs;
+        cbs.onStatusChange?.("connected");
+        return {
+          requestSnapshot: vi.fn(),
+          emitCut: vi.fn(),
+          emitHostLevel: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      }
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/projector/${ROOM_ID}`]}>
+        <Routes>
+          <Route
+            path="/projector/:roomId"
+            element={<ProjectorView apiClient={api} connectSocket={connectSocket} />}
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("BSCS Auditorium Q&A")).toBeTruthy();
+      expect(capturedCbs).not.toBeNull();
+    });
+    expect(screen.queryByText(/in queue/i)).toBeNull();
+
+    act(() => {
+      capturedCbs!.onQueuePosition?.({
+        voiceRank: 0,
+        totalVoiceQueued: 7,
+        myRequests: [],
+        roomStateVersion: 9,
+      });
+    });
+
+    expect(screen.getByText(/7 in queue/i)).toBeTruthy();
+
+    act(() => {
+      capturedCbs!.onQueuePosition?.({
+        voiceRank: 0,
+        totalVoiceQueued: 0,
+        myRequests: [],
+        roomStateVersion: 10,
+      });
+    });
+
+    expect(screen.queryByText(/in queue/i)).toBeNull();
+  });
 });

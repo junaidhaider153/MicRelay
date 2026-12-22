@@ -11,6 +11,8 @@ import {
   CreateRoomResponseSchema,
   JoinRoomResponseSchema,
   ParticipantLeftPayloadSchema,
+  QueuePositionPayloadSchema,
+  QueueUpdatedPayloadSchema,
   RoomEndedPayloadSchema,
   RoomLockedPayloadSchema,
   RoomSnapshotEventSchema,
@@ -513,5 +515,132 @@ describe("SocketGateway (T1.3)", () => {
 
     await new Promise((r) => setTimeout(r, 260));
     expect(lateLeftEvents).toHaveLength(0);
+  });
+
+  it("isolates full queue:updated to host, sends compact queue:position only on (voiceRank, myRequests) change, and coalesces rapid bursts monotonically (MR-08)", async () => {
+    const { server, baseUrl } = await startTestServer();
+
+    const room = CreateRoomResponseSchema.parse(
+      (await request(server.app).post("/api/v1/rooms").send({ title: "Coalesce Hall" })).body
+    );
+
+    const joinAttendee = async (displayName: string) =>
+      JoinRoomResponseSchema.parse(
+        (
+          await request(server.app)
+            .post(`/api/v1/rooms/${room.roomId}/join`)
+            .send({ publicCode: room.publicCode, displayName })
+        ).body
+      );
+
+    const alice = await joinAttendee("Alice");
+    const bob = await joinAttendee("Bob");
+    const carol = await joinAttendee("Carol");
+
+    const hostSocket = connectSocket(baseUrl, { token: room.hostToken, roomId: room.roomId });
+    const projSocket = connectSocket(baseUrl, { token: room.projectorToken, roomId: room.roomId });
+    const aliceSocket = connectSocket(baseUrl, { token: alice.participantToken, roomId: room.roomId });
+    const bobSocket = connectSocket(baseUrl, { token: bob.participantToken, roomId: room.roomId });
+    const carolSocket = connectSocket(baseUrl, { token: carol.participantToken, roomId: room.roomId });
+
+    await Promise.all([
+      waitForEvent(hostSocket, ServerToClientEvents.ROOM_SNAPSHOT),
+      waitForEvent(projSocket, ServerToClientEvents.ROOM_SNAPSHOT),
+      waitForEvent(aliceSocket, ServerToClientEvents.ROOM_SNAPSHOT),
+      waitForEvent(bobSocket, ServerToClientEvents.ROOM_SNAPSHOT),
+      waitForEvent(carolSocket, ServerToClientEvents.ROOM_SNAPSHOT),
+    ]);
+
+    const leakedFullQueueEvents: unknown[] = [];
+    const alicePositions: Array<{ voiceRank: number; totalVoiceQueued: number; myRequests: Array<{ id: string }> }> = [];
+    const bobPositions: Array<{ voiceRank: number; totalVoiceQueued: number; myRequests: Array<{ id: string }> }> = [];
+    const carolPositions: Array<{ voiceRank: number; totalVoiceQueued: number; myRequests: Array<{ id: string }> }> = [];
+    const projPositions: Array<{ voiceRank: number; totalVoiceQueued: number; myRequests: Array<{ id: string }> }> = [];
+    const hostQueueFrames: Array<{ roomStateVersion: number; queue: Array<{ id: string }> }> = [];
+
+    projSocket.on(ServerToClientEvents.QUEUE_UPDATED, (p) => leakedFullQueueEvents.push(p));
+    aliceSocket.on(ServerToClientEvents.QUEUE_UPDATED, (p) => leakedFullQueueEvents.push(p));
+    bobSocket.on(ServerToClientEvents.QUEUE_UPDATED, (p) => leakedFullQueueEvents.push(p));
+    carolSocket.on(ServerToClientEvents.QUEUE_UPDATED, (p) => leakedFullQueueEvents.push(p));
+
+    aliceSocket.on(ServerToClientEvents.QUEUE_POSITION, (p) => {
+      alicePositions.push(QueuePositionPayloadSchema.parse(p));
+    });
+    bobSocket.on(ServerToClientEvents.QUEUE_POSITION, (p) => {
+      bobPositions.push(QueuePositionPayloadSchema.parse(p));
+    });
+    carolSocket.on(ServerToClientEvents.QUEUE_POSITION, (p) => {
+      carolPositions.push(QueuePositionPayloadSchema.parse(p));
+    });
+    projSocket.on(ServerToClientEvents.QUEUE_POSITION, (p) => {
+      projPositions.push(QueuePositionPayloadSchema.parse(p));
+    });
+    hostSocket.on(ServerToClientEvents.QUEUE_UPDATED, (p) => {
+      hostQueueFrames.push(QueueUpdatedPayloadSchema.parse(p));
+    });
+
+    // 1. Alice raises hand -> Alice gets voiceRank=1; Bob & Carol (not queued) receive ZERO queue frames; Projector gets totalVoiceQueued=1
+    const aliceReqRes = await request(server.app)
+      .post(`/api/v1/rooms/${room.roomId}/requests`)
+      .set("Authorization", `Bearer ${alice.participantToken}`)
+      .send({ idempotencyKey: crypto.randomUUID(), requestType: "VOICE" });
+    expect(aliceReqRes.status).toBe(201);
+    const aliceReqId = (aliceReqRes.body as { request: { id: string } }).request.id;
+
+    await new Promise((r) => setTimeout(r, 120));
+
+    expect(leakedFullQueueEvents).toHaveLength(0);
+    expect(alicePositions).toHaveLength(1);
+    expect(alicePositions[0]?.voiceRank).toBe(1);
+    expect(alicePositions[0]?.myRequests.map((q) => q.id)).toEqual([aliceReqId]);
+    expect(bobPositions).toHaveLength(0);
+    expect(carolPositions).toHaveLength(0);
+    expect(projPositions.at(-1)?.totalVoiceQueued).toBe(1);
+    expect(projPositions.at(-1)?.myRequests).toEqual([]);
+
+    // 2. Bob raises hand BEHIND Alice -> Bob gets voiceRank=2, Alice MUST NOT receive a duplicate frame
+    //    because totalVoiceQueued is excluded from attendee change-detection digest!
+    const bobReqRes = await request(server.app)
+      .post(`/api/v1/rooms/${room.roomId}/requests`)
+      .set("Authorization", `Bearer ${bob.participantToken}`)
+      .send({ idempotencyKey: crypto.randomUUID(), requestType: "VOICE" });
+    expect(bobReqRes.status).toBe(201);
+    const bobReqId = (bobReqRes.body as { request: { id: string } }).request.id;
+
+    await new Promise((r) => setTimeout(r, 120));
+
+    expect(alicePositions).toHaveLength(1); // Still 1 — zero flood when people join behind Alice!
+    expect(bobPositions).toHaveLength(1);
+    expect(bobPositions[0]?.voiceRank).toBe(2);
+    expect(bobPositions[0]?.myRequests.map((q) => q.id)).toEqual([bobReqId]);
+    expect(carolPositions).toHaveLength(0);
+    expect(projPositions.at(-1)?.totalVoiceQueued).toBe(2);
+
+    // 3. Alice cancels -> Alice transitions cleanly to voiceRank=0 / myRequests=[], Bob moves up to voiceRank=1
+    const cancelRes = await request(server.app)
+      .delete(`/api/v1/rooms/${room.roomId}/requests/${aliceReqId}`)
+      .set("Authorization", `Bearer ${alice.participantToken}`);
+    expect(cancelRes.status).toBe(200);
+
+    await new Promise((r) => setTimeout(r, 120));
+
+    expect(alicePositions.at(-1)?.voiceRank).toBe(0);
+    expect(alicePositions.at(-1)?.myRequests).toEqual([]);
+    expect(bobPositions.at(-1)?.voiceRank).toBe(1);
+    expect(projPositions.at(-1)?.totalVoiceQueued).toBe(1);
+    expect(leakedFullQueueEvents).toHaveLength(0);
+
+    // 4. Coalescing + monotonicity: rapid calls (v50, v51, stale v49) collapse into a SINGLE host frame at v51
+    const hostCountBefore = hostQueueFrames.length;
+    const sampleQueue = hostQueueFrames.at(-1)?.queue ?? [];
+    server.socketGateway?.emitQueueUpdated(room.roomId, 50, sampleQueue as never);
+    server.socketGateway?.emitQueueUpdated(room.roomId, 51, sampleQueue as never);
+    server.socketGateway?.emitQueueUpdated(room.roomId, 49, []); // Stale out-of-order call must NOT overwrite v51!
+
+    await new Promise((r) => setTimeout(r, 120));
+
+    expect(hostQueueFrames.length - hostCountBefore).toBe(1);
+    expect(hostQueueFrames.at(-1)?.roomStateVersion).toBe(51);
+    expect(hostQueueFrames.at(-1)?.queue).toHaveLength(sampleQueue.length);
   });
 });

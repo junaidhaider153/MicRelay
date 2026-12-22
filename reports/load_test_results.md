@@ -44,7 +44,7 @@ k6 run -e BASE_URL=http://127.0.0.1:4000 -e TARGET_VUS=200 -e HOLD_SECONDS=60 te
 k6 run -e BASE_URL=https://<your-staging-domain> -e TARGET_VUS=50 -e SPOOF_CLIENT_IP=false -e HOLD_SECONDS=60 tests/load/control_plane_200.js
 ```
 
-> **Note on Rate Limiting:** `configs/room_policy.yaml` sets `join_per_ip_per_minute: 30`. Local single-machine tests use `SPOOF_CLIENT_IP=true` with `TRUST_PROXY=1` so each VU sends a distinct `X-Forwarded-For` header simulating separate attendee devices. On staging behind a reverse proxy that overwrites `X-Forwarded-For`, set `SPOOF_CLIENT_IP=false` and note any expected `429` behavior if all VUs share one egress IP.
+> **Note on Rate Limiting:** `configs/room_policy.yaml` sets `join_per_ip_per_minute: 300`. Local single-machine tests use `SPOOF_CLIENT_IP=true` with `TRUST_PROXY=1` so each VU sends a distinct `X-Forwarded-For` header simulating separate attendee devices. On staging behind a reverse proxy that overwrites `X-Forwarded-For`, set `SPOOF_CLIENT_IP=false` and note any expected `429` behavior if all VUs share one egress IP.
 
 ---
 
@@ -83,3 +83,27 @@ k6 run -e BASE_URL=https://<your-staging-domain> -e TARGET_VUS=50 -e SPOOF_CLIEN
 - **Conclusion (Honest Capacity Statement for README):**
   - **Verified clean pass at 50 and 100 concurrent WebSocket attendees** (all thresholds green, `0.00%` HTTP error rate, `100.00%` WS connect success, `0` unexpected drops, join p95 `40.17 ms`, queue p95 `87–114 ms`, LiveKit Cloud cut p95 `1.47 s`, Peak RSS `224.9 MB`) on local 4-core hardware + PostgreSQL 16 + LiveKit Cloud.
   - **At 200 concurrent attendees**, WebSocket connections stayed `100.00%` stable (`0` unexpected drops, `289.3 MB` RSS, `24` mutex-clean moderation cycles), while queue write p95 rose to `744–806 ms` (`1.6 GB` full-queue broadcast load) and `4 / 676` (`0.59%`) loopback `EOF` resets occurred — documented transparently until delta-broadcast optimization is implemented.
+
+---
+
+## 5. Post-MR-08 Broadcast Optimization Comparison (`100 VUs`, `2026-12-23`)
+
+After implementing **MR-08** (50 ms per-room monotonic queue coalescing, host-only full `queue:updated`, compact `queue:position` emitted only when an attendee's `(voiceRank, myRequests)` digest changes, compact projector `totalVoiceQueued` updates, and host/projector-only `participant:joined`/`left`), the exact same `100 VU` benchmark (`k6 run -e BASE_URL=http://127.0.0.1:4000 -e TARGET_VUS=100 -e HOLD_SECONDS=60 tests/load/control_plane_200.js`) was repeated on the same machine (`Intel Core i5-4670`, Node `v24.19.0`, local PostgreSQL `16.16`, live LiveKit Cloud SFU):
+
+| Metric (`100 VUs`, `HOLD_SECONDS=60`) | Baseline (`4ac3db2`, `2026-12-20`) | Post-MR-08 (`2026-12-23`) | Change |
+| :--- | :---: | :---: | :---: |
+| **Overall Threshold Verdict** | **PASS (all gates)** | **PASS (all gates)** | Green |
+| **Network Transfer (`data_received`)** | `252 MB` | **`15 MB`** | **-94.0% (16.8× lower)** |
+| **WS Broadcasts Received (`ws_broadcasts_received`)** | `37,760` | **`6,708`** | **-82.2% (5.6× fewer)** |
+| **Compact `queue:position` Delivered (`ws_queue_position_received`)** | N/A | **`935`** | Targeted rank/self only |
+| **Full `queue:updated` Leaked to Attendees (`ws_full_queue_leaked_to_attendees`)** | *(all attendees)* | **`0`** | **0 leaks** |
+| **HTTP Error Rate (`http_req_failed`)** | `0.00%` (0 / 384) | **`0.00%` (0 / 385)** | 0 errors |
+| **Unintended 5xx Errors (`http_5xx_errors`)** | `0` | **`0`** | 0 errors |
+| **Join Latency p95 / p99 (`join_duration_ms`)** | `40.17 ms` / `86.62 ms` | **`35.42 ms` / `44.49 ms`** | -11.8% / -48.6% |
+| **Voice Hand-Raise p95 / p99 (`queue_voice_duration_ms`)** | `87.43 ms` / `115.70 ms` | **`42.78 ms` / `69.00 ms`** | -51.1% / -40.4% |
+| **Text Question p95 / p99 (`queue_text_duration_ms`)** | `113.81 ms` / `148.34 ms` | **`53.30 ms` / `74.68 ms`** | -53.2% / -49.7% |
+| **Host Approve p95 (`approve_duration_ms`)** | `84.77 ms` | **`49.68 ms`** | -41.4% |
+| **Host Mute/Cut p95 (`cut_duration_ms`)** | `1.47 s` | **`1.26 s`** | -14.3% |
+| **WS Connect Success (`ws_connect_success`)** | `100.00%` (221 / 221) | **`100.00%` (221 / 221)** | `0` unexpected drops |
+| **Host Approve→Mute Cycles (`host_moderation_cycles`)** | `30` (0 mutex errors) | **`30` (0 mutex errors)** | Zero missed updates |
+| **Peak API Process RSS RAM / Server Logs** | `224.9 MB` / `0` errors | **`200.3 MB` / `0` errors** | -10.9% RSS |

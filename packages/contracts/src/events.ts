@@ -37,6 +37,7 @@ export const ServerToClientEvents = {
   PARTICIPANT_JOINED: "participant:joined",
   PARTICIPANT_LEFT: "participant:left",
   QUEUE_UPDATED: "queue:updated",
+  QUEUE_POSITION: "queue:position", // Compact per-attendee / projector queue position update (MR-08)
   SPEAKER_APPROVED: "speaker:approved",
   SPEAKER_GRANT: "speaker:grant", // Private socket ONLY — carries short-lived LiveKit token
   SPEAKER_STARTED: "speaker:started",
@@ -89,6 +90,17 @@ export const ParticipantLeftPayloadSchema = EventEnvelopeMetaSchema.extend({
 
 export const QueueUpdatedPayloadSchema = EventEnvelopeMetaSchema.extend({
   queue: z.array(QueueItemSchema),
+});
+
+/**
+ * Compact attendee/projector queue update (MR-08):
+ * - Sent to `participant:<id>` ONLY when that attendee's own `(voiceRank, myRequests)` changes.
+ * - Sent to `projector:<roomId>` (`voiceRank: 0, myRequests: []`) ONLY when `totalVoiceQueued` changes.
+ */
+export const QueuePositionPayloadSchema = EventEnvelopeMetaSchema.extend({
+  voiceRank: z.number().int().nonnegative(),
+  totalVoiceQueued: z.number().int().nonnegative(),
+  myRequests: z.array(QueueItemSchema),
 });
 
 /**
@@ -180,6 +192,9 @@ export interface ServerToClientEventMap {
     payload: z.infer<typeof ParticipantLeftPayloadSchema>
   ) => void;
   [ServerToClientEvents.QUEUE_UPDATED]: (payload: z.infer<typeof QueueUpdatedPayloadSchema>) => void;
+  [ServerToClientEvents.QUEUE_POSITION]: (
+    payload: z.infer<typeof QueuePositionPayloadSchema>
+  ) => void;
   [ServerToClientEvents.SPEAKER_APPROVED]: (
     payload: z.infer<typeof SpeakerApprovedPublicPayloadSchema>
   ) => void;

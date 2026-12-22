@@ -18,7 +18,8 @@ export interface ProjectorViewProps {
   connectSocket?: (
     roomId: string,
     token: string,
-    callbacks: ControlSocketCallbacks
+    callbacks: ControlSocketCallbacks,
+    options?: { resyncOnVersionGap?: boolean }
   ) => ControlSocketHandle;
   levelDecayMs?: number;
 }
@@ -44,6 +45,7 @@ export function ProjectorView({
     roomId ? resolveProjectorToken(roomId) : null
   );
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
+  const [voiceQueueCountOverride, setVoiceQueueCountOverride] = useState<number | null>(null);
   const [socketStatus, setSocketStatus] = useState<SocketConnectionStatus>("connecting");
   const [roomEnded, setRoomEnded] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
@@ -143,6 +145,7 @@ export function ProjectorView({
       },
       onSnapshot: (snap) => {
         if (!mountedRef.current) return;
+        setVoiceQueueCountOverride(null);
         activeSpeakerRef.current = snap.status === "ENDED" ? null : snap.activeSpeaker;
         setSnapshot((prev) => reconcileSnapshot(prev, snap));
         if (snap.status === "ENDED") {
@@ -157,7 +160,13 @@ export function ProjectorView({
       },
       onQueueUpdated: (queue, version) => {
         if (!mountedRef.current) return;
+        setVoiceQueueCountOverride(null);
         setSnapshot((prev) => (prev ? { ...prev, queue, version } : prev));
+      },
+      onQueuePosition: ({ totalVoiceQueued, roomStateVersion }) => {
+        if (!mountedRef.current) return;
+        setVoiceQueueCountOverride(totalVoiceQueued);
+        setSnapshot((prev) => (prev ? { ...prev, version: roomStateVersion } : prev));
       },
       onSpeakerApprovedPublic: (ev) => {
         if (!mountedRef.current) return;
@@ -264,7 +273,8 @@ export function ProjectorView({
           setErrorMessage("Projector session is no longer valid.");
         }
       },
-    });
+    },
+    { resyncOnVersionGap: false });
     socketRef.current = socket;
 
     return () => {
@@ -344,9 +354,11 @@ export function ProjectorView({
 
   const activeSpeaker = snapshot?.activeSpeaker ?? null;
   const spotlight = snapshot?.spotlightQuestion ?? null;
-  const waitingHandsCount = (snapshot?.queue ?? []).filter(
-    (item) => item.requestType === "VOICE" && item.status === "QUEUED"
-  ).length;
+  const waitingHandsCount =
+    voiceQueueCountOverride ??
+    (snapshot?.queue ?? []).filter(
+      (item) => item.requestType === "VOICE" && item.status === "QUEUED"
+    ).length;
   const levelPercent = Math.round(audioLevel * 100);
 
   return (

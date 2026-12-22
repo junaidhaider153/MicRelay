@@ -302,4 +302,60 @@ describe("socketClient reconnect & snapshot reconciliation (T2.1)", () => {
       false
     );
   });
+
+  it("handles compact queue:position without triggering snapshot resync on coalesced version jumps (MR-08)", () => {
+    const fake = createFakeSocket();
+    const positions: Array<{ voiceRank: number; totalVoiceQueued: number; count: number }> = [];
+
+    const handle = connectControlSocket(
+      ROOM_ID,
+      "jwt-token",
+      {
+        onQueuePosition: (pos) =>
+          positions.push({
+            voiceRank: pos.voiceRank,
+            totalVoiceQueued: pos.totalVoiceQueued,
+            count: pos.myRequests.length,
+          }),
+      },
+      { ioFactory: fake.ioFactory, resyncOnVersionGap: false }
+    );
+
+    fake.fakeSocket.connected = true;
+    fake.trigger("connect");
+    fake.trigger(ServerToClientEvents.ROOM_SNAPSHOT, {
+      eventId: "11111111-1111-4111-8111-111111111112",
+      roomId: ROOM_ID,
+      roomStateVersion: 4,
+      serverTimestamp: "2026-12-20T10:00:00.000Z",
+      snapshot: makeSnapshot({ version: 4 }),
+    });
+
+    // Version jumps from 4 -> 10 via coalesced compact queue:position -> MUST NOT request snapshot
+    fake.trigger(ServerToClientEvents.QUEUE_POSITION, {
+      eventId: "11111111-1111-4111-8111-111111111113",
+      roomId: ROOM_ID,
+      roomStateVersion: 10,
+      serverTimestamp: "2026-12-20T10:00:01.000Z",
+      voiceRank: 2,
+      totalVoiceQueued: 12,
+      myRequests: [],
+    });
+
+    // Stale lower-version queue:position (v8 < v10) is discarded
+    fake.trigger(ServerToClientEvents.QUEUE_POSITION, {
+      eventId: "11111111-1111-4111-8111-111111111114",
+      roomId: ROOM_ID,
+      roomStateVersion: 8,
+      serverTimestamp: "2026-12-20T10:00:01.000Z",
+      voiceRank: 5,
+      totalVoiceQueued: 15,
+      myRequests: [],
+    });
+
+    expect(positions).toEqual([{ voiceRank: 2, totalVoiceQueued: 12, count: 0 }]);
+    expect(fake.fakeSocket.emit).not.toHaveBeenCalled();
+
+    handle.disconnect();
+  });
 });

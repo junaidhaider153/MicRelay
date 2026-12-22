@@ -46,6 +46,8 @@ const wsActiveConnected = new Counter("ws_active_connected");
 const wsDroppedUnexpected = new Counter("ws_dropped_unexpected");
 const wsSnapshotsReceived = new Counter("ws_snapshots_received");
 const wsBroadcastsReceived = new Counter("ws_broadcasts_received");
+const wsQueuePositionReceived = new Counter("ws_queue_position_received");
+const wsFullQueueLeakedToAttendees = new Counter("ws_full_queue_leaked_to_attendees");
 const wsPongsSent = new Counter("ws_pongs_sent");
 const hostModerationCycles = new Counter("host_moderation_cycles");
 
@@ -77,6 +79,7 @@ export const options = {
     http_5xx_rate: ["rate==0"],
     http_req_failed: ["rate<0.02"],
     ws_connect_success: ["rate>=0.98"],
+    ws_full_queue_leaked_to_attendees: ["count==0"],
     join_duration_ms: ["p(95)<1000", "p(99)<2000"],
     queue_voice_duration_ms: ["p(95)<500", "p(99)<1000"],
     queue_text_duration_ms: ["p(95)<500", "p(99)<1000"],
@@ -374,6 +377,13 @@ export function attendeeScenario(data) {
         if (parsed.payload?.snapshot?.status === "ENDED") {
           shutdownCleanly("room-ended-snapshot");
         }
+      } else if (parsed.event === "queue:position") {
+        wsQueuePositionReceived.add(1);
+        wsBroadcastsReceived.add(1);
+      } else if (parsed.event === "queue:updated") {
+        // MR-08 invariant: attendees must NEVER receive full room queue:updated broadcasts.
+        wsFullQueueLeakedToAttendees.add(1);
+        wsBroadcastsReceived.add(1);
       } else if (parsed.event === "room:ended") {
         wsBroadcastsReceived.add(1);
         shutdownCleanly("room-ended");

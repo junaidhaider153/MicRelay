@@ -8,6 +8,7 @@ import {
   ParticipantJoinedPayloadSchema,
   ParticipantLeftPayloadSchema,
   QueueCancelPayloadSchema,
+  QueuePositionPayloadSchema,
   QueueRaiseHandPayloadSchema,
   QueueSubmitTextPayloadSchema,
   QueueUpdatedPayloadSchema,
@@ -40,6 +41,29 @@ import { TokenBucket } from "./tokenBucket.js";
 
 /** Control-plane JSON only (16 KiB cap blocks binary/audio frames over Socket.IO). */
 export const SOCKET_MAX_HTTP_BUFFER_SIZE = 16 * 1024;
+/** Short per-room coalescing window to group rapid queue bursts without hurting perceived latency (MR-08). */
+export const DEFAULT_QUEUE_BROADCAST_COALESCE_MS = 50;
+
+interface PendingQueueBroadcast {
+  roomStateVersion: number;
+  queue: QueueItem[];
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+/**
+ * Computes a deterministic digest for an attendee's own queue view ONLY (`voiceRank` + own items).
+ * Intentionally excludes `totalVoiceQueued` so attendees near the front are NOT flooded whenever
+ * new attendees join behind them (MR-08).
+ */
+function computeAttendeeQueueDigest(voiceRank: number, myRequests: readonly QueueItem[]): string {
+  if (voiceRank === 0 && myRequests.length === 0) {
+    return "0:";
+  }
+  const itemsSig = myRequests
+    .map((item) => `${item.id}:${item.status}:${item.connectionState}:${item.sequenceNo}`)
+    .join("|");
+  return `${voiceRank}:${itemsSig}`;
+}
 
 interface HandshakeError extends Error {
   data: { code: ErrorCode };
@@ -170,6 +194,7 @@ export interface SocketGatewayDeps {
   queueHandlers?: SocketQueueHandlers;
   moderationHandlers?: SocketModerationHandlers;
   disconnectGraceMsOverride?: number;
+  queueBroadcastCoalesceMsOverride?: number;
 }
 
 export class SocketGateway implements RoomBroadcaster {
@@ -182,11 +207,16 @@ export class SocketGateway implements RoomBroadcaster {
   private readonly queueHandlers?: SocketQueueHandlers;
   private readonly moderationHandlers?: SocketModerationHandlers;
   private readonly disconnectGraceMs: number;
+  private readonly queueBroadcastCoalesceMs: number;
 
   private readonly activeParticipantSockets = new Map<string, Set<string>>();
+  private readonly activeRoomParticipants = new Map<string, Set<string>>();
   private readonly disconnectGraceTimers = new Map<string, GraceTimerEntry>();
   private readonly forceDisconnectedCounts = new Map<string, number>();
   private readonly endedRooms = new Set<string>();
+  private readonly pendingQueueBroadcasts = new Map<string, PendingQueueBroadcast>();
+  private readonly lastAttendeeQueueDigests = new Map<string, Map<string, string>>();
+  private readonly lastProjectorVoiceCount = new Map<string, number>();
   private readonly inFlightOps = new Set<Promise<unknown>>();
   private closed = false;
 
@@ -200,6 +230,8 @@ export class SocketGateway implements RoomBroadcaster {
     this.moderationHandlers = deps.moderationHandlers;
     this.disconnectGraceMs =
       deps.disconnectGraceMsOverride ?? deps.policy.reconnect.disconnect_grace_seconds * 1000;
+    this.queueBroadcastCoalesceMs =
+      deps.queueBroadcastCoalesceMsOverride ?? DEFAULT_QUEUE_BROADCAST_COALESCE_MS;
 
     this.io = new Server(deps.httpServer, {
       maxHttpBufferSize: SOCKET_MAX_HTTP_BUFFER_SIZE,
@@ -360,6 +392,12 @@ export class SocketGateway implements RoomBroadcaster {
           this.activeParticipantSockets.set(actor.participantId, sockets);
         }
         sockets.add(socket.id);
+        let roomParticipants = this.activeRoomParticipants.get(actor.roomId);
+        if (!roomParticipants) {
+          roomParticipants = new Set<string>();
+          this.activeRoomParticipants.set(actor.roomId, roomParticipants);
+        }
+        roomParticipants.add(actor.participantId);
         shouldBroadcastJoined = !hadActiveSocket && !hadGraceTimer;
       }
 
@@ -398,6 +436,16 @@ export class SocketGateway implements RoomBroadcaster {
               snapshot,
             });
             socket.emit(ServerToClientEvents.ROOM_SNAPSHOT, snapshotEvent);
+
+            // Seed per-role queue change-detection caches from the authoritative initial snapshot.
+            if (actor.role === "PARTICIPANT") {
+              this.seedAttendeeQueueDigest(actor.roomId, actor.participantId, snapshot.queue);
+            } else if (actor.role === "PROJECTOR") {
+              const voiceQueued = snapshot.queue.filter(
+                (q) => q.requestType === "VOICE" && q.status === "QUEUED"
+              ).length;
+              this.lastProjectorVoiceCount.set(actor.roomId, voiceQueued);
+            }
 
             if (!this.closed && actor.role === "PARTICIPANT") {
               if (shouldBroadcastJoined || transitionedFromDisconnected) {
@@ -672,6 +720,20 @@ export class SocketGateway implements RoomBroadcaster {
           if (sockets.size === 0) {
             // Delete empty Set entry immediately to prevent unbounded Map growth.
             this.activeParticipantSockets.delete(actor.participantId);
+            const roomParticipants = this.activeRoomParticipants.get(actor.roomId);
+            if (roomParticipants) {
+              roomParticipants.delete(actor.participantId);
+              if (roomParticipants.size === 0) {
+                this.activeRoomParticipants.delete(actor.roomId);
+              }
+            }
+            const digests = this.lastAttendeeQueueDigests.get(actor.roomId);
+            if (digests) {
+              digests.delete(actor.participantId);
+              if (digests.size === 0) {
+                this.lastAttendeeQueueDigests.delete(actor.roomId);
+              }
+            }
           } else {
             return; // Still connected via another tab/socket.
           }
@@ -727,7 +789,51 @@ export class SocketGateway implements RoomBroadcaster {
       participant,
       participantCount,
     });
-    this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.PARTICIPANT_JOINED, payload);
+    // Route presence updates to host + projector only (attendees never display participantCount, MR-08).
+    this.io
+      .to(hostChannel(roomId))
+      .to(projectorChannel(roomId))
+      .emit(ServerToClientEvents.PARTICIPANT_JOINED, payload);
+  }
+
+  private seedAttendeeQueueDigest(
+    roomId: string,
+    participantId: string,
+    queue: readonly QueueItem[]
+  ): void {
+    let voiceRank = 0;
+    let rankCursor = 0;
+    const myRequests: QueueItem[] = [];
+    for (const item of queue) {
+      if (item.requestType === "VOICE" && item.status === "QUEUED") {
+        rankCursor += 1;
+        if (item.participantId === participantId && voiceRank === 0) {
+          voiceRank = rankCursor;
+        }
+      }
+      if (item.participantId === participantId) {
+        myRequests.push(item);
+      }
+    }
+    let roomDigests = this.lastAttendeeQueueDigests.get(roomId);
+    if (!roomDigests) {
+      roomDigests = new Map<string, string>();
+      this.lastAttendeeQueueDigests.set(roomId, roomDigests);
+    }
+    roomDigests.set(participantId, computeAttendeeQueueDigest(voiceRank, myRequests));
+  }
+
+  private cancelRoomQueueCoalesce(roomId: string): void {
+    const pending = this.pendingQueueBroadcasts.get(roomId);
+    if (pending) {
+      if (pending.timer !== null) {
+        clearTimeout(pending.timer);
+      }
+      this.pendingQueueBroadcasts.delete(roomId);
+    }
+    this.lastAttendeeQueueDigests.delete(roomId);
+    this.lastProjectorVoiceCount.delete(roomId);
+    this.activeRoomParticipants.delete(roomId);
   }
 
   private cancelParticipantGraceTimer(participantId: string): boolean {
@@ -930,7 +1036,10 @@ export class SocketGateway implements RoomBroadcaster {
                 participantId,
                 participantCount: snapshot.participantCount,
               });
-              this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.PARTICIPANT_LEFT, payload);
+              this.io
+                .to(hostChannel(roomId))
+                .to(projectorChannel(roomId))
+                .emit(ServerToClientEvents.PARTICIPANT_LEFT, payload);
             }
 
             if (outcome.cancelledCount > 0) {
@@ -987,18 +1096,146 @@ export class SocketGateway implements RoomBroadcaster {
   emitRoomEnded(roomId: string, roomStateVersion: number): void {
     this.endedRooms.add(roomId);
     this.cancelRoomGraceTimers(roomId);
+    this.cancelRoomQueueCoalesce(roomId);
 
     const payload = RoomEndedPayloadSchema.parse(this.createMeta(roomId, roomStateVersion));
     this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.ROOM_ENDED, payload);
     this.io.in(roomChannel(roomId)).disconnectSockets(false);
   }
 
+  /**
+   * Coalesces rapid per-room queue changes monotonically and routes compact payloads by role (MR-08):
+   * - Host (`host:<roomId>`): full `queue:updated`.
+   * - Projector (`projector:<roomId>`): compact `queue:position` (`totalVoiceQueued` only, when changed).
+   * - Attendees (`participant:<id>`): compact `queue:position` ONLY when `(voiceRank, myRequests)` changes
+   *   (excluding `totalVoiceQueued` from the digest so front-of-queue attendees are never flooded).
+   */
   emitQueueUpdated(roomId: string, roomStateVersion: number, queue: QueueItem[]): void {
-    const payload = QueueUpdatedPayloadSchema.parse({
+    if (this.closed || this.endedRooms.has(roomId)) {
+      return;
+    }
+
+    if (this.queueBroadcastCoalesceMs <= 0) {
+      this.flushQueueBroadcast(roomId, roomStateVersion, queue);
+      return;
+    }
+
+    const existing = this.pendingQueueBroadcasts.get(roomId);
+    if (existing) {
+      // Monotonicity guard: never let an out-of-order lower version overwrite newer buffered state.
+      if (roomStateVersion >= existing.roomStateVersion) {
+        existing.roomStateVersion = roomStateVersion;
+        existing.queue = queue;
+      }
+      return;
+    }
+
+    const entry: PendingQueueBroadcast = {
+      roomStateVersion,
+      queue,
+      timer: null,
+    };
+    entry.timer = setTimeout(() => {
+      this.pendingQueueBroadcasts.delete(roomId);
+      if (this.closed || this.endedRooms.has(roomId)) {
+        return;
+      }
+      this.flushQueueBroadcast(roomId, entry.roomStateVersion, entry.queue);
+    }, this.queueBroadcastCoalesceMs);
+
+    this.pendingQueueBroadcasts.set(roomId, entry);
+  }
+
+  private flushQueueBroadcast(
+    roomId: string,
+    roomStateVersion: number,
+    queue: QueueItem[]
+  ): void {
+    // 1. Host channel receives the authoritative full queue.
+    const hostPayload = QueueUpdatedPayloadSchema.parse({
       ...this.createMeta(roomId, roomStateVersion),
       queue,
     });
-    this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.QUEUE_UPDATED, payload);
+    this.io.to(hostChannel(roomId)).emit(ServerToClientEvents.QUEUE_UPDATED, hostPayload);
+
+    // 2. Build 1-based voice rank map and per-participant request buckets in a single linear scan.
+    let totalVoiceQueued = 0;
+    const voiceRankByParticipant = new Map<string, number>();
+    const requestsByParticipant = new Map<string, QueueItem[]>();
+
+    for (const item of queue) {
+      if (item.requestType === "VOICE" && item.status === "QUEUED") {
+        totalVoiceQueued += 1;
+        if (!voiceRankByParticipant.has(item.participantId)) {
+          voiceRankByParticipant.set(item.participantId, totalVoiceQueued);
+        }
+      }
+      let list = requestsByParticipant.get(item.participantId);
+      if (!list) {
+        list = [];
+        requestsByParticipant.set(item.participantId, list);
+      }
+      list.push(item);
+    }
+
+    // 3. Projector receives ONLY the compact voice queue count when totalVoiceQueued changes.
+    if (this.lastProjectorVoiceCount.get(roomId) !== totalVoiceQueued) {
+      this.lastProjectorVoiceCount.set(roomId, totalVoiceQueued);
+      const projPayload = QueuePositionPayloadSchema.parse({
+        ...this.createMeta(roomId, roomStateVersion),
+        voiceRank: 0,
+        totalVoiceQueued,
+        myRequests: [],
+      });
+      this.io.to(projectorChannel(roomId)).emit(ServerToClientEvents.QUEUE_POSITION, projPayload);
+    }
+
+    // 4. Connected attendees receive compact `queue:position` ONLY when their own `(voiceRank, myRequests)` changes.
+    const connectedParticipants = this.activeRoomParticipants.get(roomId);
+    if (!connectedParticipants || connectedParticipants.size === 0) {
+      return;
+    }
+
+    let roomDigests = this.lastAttendeeQueueDigests.get(roomId);
+    if (!roomDigests) {
+      roomDigests = new Map<string, string>();
+      this.lastAttendeeQueueDigests.set(roomId, roomDigests);
+    }
+
+    // Candidate set: participants currently in the queue OR previously had a non-empty digest.
+    const candidates = new Set<string>();
+    for (const participantId of requestsByParticipant.keys()) {
+      if (connectedParticipants.has(participantId)) {
+        candidates.add(participantId);
+      }
+    }
+    for (const [participantId, prevDigest] of roomDigests.entries()) {
+      if (prevDigest !== "0:" && connectedParticipants.has(participantId)) {
+        candidates.add(participantId);
+      }
+    }
+
+    for (const participantId of candidates) {
+      const voiceRank = voiceRankByParticipant.get(participantId) ?? 0;
+      const myRequests = requestsByParticipant.get(participantId) ?? [];
+      const nextDigest = computeAttendeeQueueDigest(voiceRank, myRequests);
+      const prevDigest = roomDigests.get(participantId) ?? "0:";
+
+      if (nextDigest === prevDigest) {
+        continue;
+      }
+
+      roomDigests.set(participantId, nextDigest);
+      const attendeePayload = QueuePositionPayloadSchema.parse({
+        ...this.createMeta(roomId, roomStateVersion),
+        voiceRank,
+        totalVoiceQueued,
+        myRequests,
+      });
+      this.io
+        .to(participantChannel(participantId))
+        .emit(ServerToClientEvents.QUEUE_POSITION, attendeePayload);
+    }
   }
 
   /**
@@ -1093,7 +1330,10 @@ export class SocketGateway implements RoomBroadcaster {
       participantId,
       participantCount,
     });
-    this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.PARTICIPANT_LEFT, payload);
+    this.io
+      .to(hostChannel(roomId))
+      .to(projectorChannel(roomId))
+      .emit(ServerToClientEvents.PARTICIPANT_LEFT, payload);
   }
 
   /**
@@ -1104,6 +1344,18 @@ export class SocketGateway implements RoomBroadcaster {
     this.cancelParticipantGraceTimer(participantId);
     const activeCount = this.activeParticipantSockets.get(participantId)?.size ?? 0;
     this.activeParticipantSockets.delete(participantId);
+    for (const [roomId, set] of this.activeRoomParticipants.entries()) {
+      if (set.delete(participantId) && set.size === 0) {
+        this.activeRoomParticipants.delete(roomId);
+      }
+      const digests = this.lastAttendeeQueueDigests.get(roomId);
+      if (digests) {
+        digests.delete(participantId);
+        if (digests.size === 0) {
+          this.lastAttendeeQueueDigests.delete(roomId);
+        }
+      }
+    }
     if (activeCount > 0) {
       const existing = this.forceDisconnectedCounts.get(participantId) ?? 0;
       this.forceDisconnectedCounts.set(participantId, existing + activeCount);
@@ -1117,7 +1369,16 @@ export class SocketGateway implements RoomBroadcaster {
       clearTimeout(entry.timer);
     }
     this.disconnectGraceTimers.clear();
+    for (const pending of this.pendingQueueBroadcasts.values()) {
+      if (pending.timer !== null) {
+        clearTimeout(pending.timer);
+      }
+    }
+    this.pendingQueueBroadcasts.clear();
+    this.lastAttendeeQueueDigests.clear();
+    this.lastProjectorVoiceCount.clear();
     this.activeParticipantSockets.clear();
+    this.activeRoomParticipants.clear();
     this.forceDisconnectedCounts.clear();
 
     await new Promise<void>((resolve) => {

@@ -283,6 +283,7 @@ export interface CreateRealtimeServerOptions extends CreateAppOptions {
   reaperIntervalMsOverride?: number;
   disconnectCutMsOverride?: number;
   purgeIntervalMsOverride?: number;
+  queueBroadcastCoalesceMsOverride?: number;
   skipRowLockForTest?: boolean;
 }
 
@@ -391,6 +392,7 @@ export function createRealtimeServer(options: CreateRealtimeServerOptions): Real
           }
         : undefined,
       disconnectGraceMsOverride: options.disconnectGraceMsOverride,
+      queueBroadcastCoalesceMsOverride: options.queueBroadcastCoalesceMsOverride,
     });
     activeRoomService.setBroadcaster(socketGateway);
     activeQueueService.setBroadcaster(socketGateway);
