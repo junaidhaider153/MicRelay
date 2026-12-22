@@ -16,6 +16,7 @@ export interface WebhooksRouterDeps {
   mediaService: IMediaService;
   moderationService: ModerationService;
   logger: Logger;
+  onListenerLeft?: (roomId: string, participantId: string) => void;
 }
 
 /**
@@ -29,6 +30,7 @@ export function createWebhooksRouter({
   mediaService,
   moderationService,
   logger,
+  onListenerLeft,
 }: WebhooksRouterDeps): Router {
   const router = Router();
 
@@ -107,6 +109,20 @@ export function createWebhooksRouter({
             actorType: "SYSTEM",
             actorId: null,
           });
+        } else if (
+          onListenerLeft &&
+          participantIdentity?.startsWith(MEDIA_IDENTITY_PREFIXES.LISTENER)
+        ) {
+          const baseIdentity = participantIdentity.slice(MEDIA_IDENTITY_PREFIXES.LISTENER.length);
+          if (baseIdentity.length > 0) {
+            const listenerRow = await prisma.participant.findFirst({
+              where: { roomId: room.id, livekitIdentity: baseIdentity },
+              select: { id: true },
+            });
+            if (listenerRow) {
+              onListenerLeft(room.id, listenerRow.id);
+            }
+          }
         }
       } else if (verified.event === "participant_joined") {
         let isAuthorizedListener = false;

@@ -191,7 +191,7 @@ for (const entry of fs.readdirSync(docsDir).filter((e) => e.endsWith(".md"))) {
   for (let i = 0; i < nums.length; i++) if (nums[i] !== i + 1) { errors.push(`docs/${entry}: non-sequential H2 numbering (found ## ${nums[i]}., expected ## ${i + 1}.)`); break; }
 }
 // canonical MediaService methods
-const canon = new Set(["ensureRoom", "createHostReceiveToken", "createSpeakerPublishToken", "revokeSpeakerPublish", "removeParticipant", "closeRoom"]);
+const canon = new Set(["ensureRoom", "createHostReceiveToken", "createListenerReceiveToken", "createSpeakerPublishToken", "revokeSpeakerPublish", "removeParticipant", "closeRoom"]);
 for (const f of mdFiles) for (const m of read(f).matchAll(/MediaService\.(\w+)\(/g)) if (!canon.has(m[1])) errors.push(`${f}: MediaService.${m[1]}() is not a canonical method.`);
 // ticket references must exist in the plan
 const plan = read("docs/DEVELOPMENT_PLAN.md");

@@ -48,7 +48,8 @@ Common error codes: `VALIDATION_ERROR` (400), `UNAUTHORIZED` (401), `FORBIDDEN` 
 | `GET /api/v1/rooms/lookup/:publicCode` | Public | Rate-limited (`20 failed lookups/min/IP`; successful lookups are skipped so shared venue Wi-Fi is not throttled) lookup converting 6-char short code into `roomId` and room title/status (never leaks host secrets). |
 | `GET /api/v1/rooms/:roomId/snapshot` | Host / Participant | Authoritative `RoomSnapshot` + `roomStateVersion` for initial render and reconnect reconciliation. |
 | `POST /api/v1/rooms/:roomId/lock` | Host | Idempotently set `rooms.locked` (`{ "locked": true | false }`, `LockRoomBodySchema`). Locked rooms reject new joins and new requests; already-queued requests can still be approved. |
-| `POST /api/v1/rooms/:roomId/media/host-token` | Host | Issue a fresh receive-only LiveKit token (call after *Start Audio Engine* and after any page refresh). |
+| `POST /api/v1/rooms/:roomId/media/host-token` | Host | Issue a fresh host LiveKit token (`canSubscribe: true`, mic-only `canPublish: true` for opt-in Talkback PTT; call after *Start Audio Engine* and after any page refresh; ADR-027). |
+| `POST /api/v1/rooms/:roomId/media/listener-token` | Participant | Opt-in (OFF by default) strict receive-only LiveKit token (`canPublish: false, canSubscribe: true`) for hybrid/remote attendees to hear Host Talkback; enforced under server cap `MAX_REMOTE_LISTENERS_PER_ROOM` (default `25`, returns `429 RATE_LIMITED` when full or disabled; ADR-027). |
 | `POST /api/v1/rooms/:roomId/spotlight` | Host | Spotlight a queued `TEXT` question on `/projector/:roomId` (`{ "requestId": "<uuid>" | null }`, `SpotlightTextBodySchema`). |
 | `POST /api/v1/rooms/:roomId/end` | Host | Terminate room (`ENDED`), revoke active speaker, close LiveKit room, broadcast `room:ended`. |
 

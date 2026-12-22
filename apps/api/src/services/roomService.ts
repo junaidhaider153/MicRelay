@@ -24,6 +24,8 @@ import {
   type IMediaService,
 } from "./media/MediaService.js";
 
+export const DEFAULT_MAX_REMOTE_LISTENERS_PER_ROOM = 25;
+
 export interface RoomServiceDeps {
   prisma: PrismaClient;
   authService: AuthService;
@@ -31,6 +33,7 @@ export interface RoomServiceDeps {
   policy: RoomPolicy;
   publicAppUrl: string;
   broadcaster?: RoomBroadcaster;
+  maxRemoteListenersPerRoom?: number;
   nowMs?: () => number;
 }
 
@@ -83,6 +86,8 @@ export class RoomService {
   private readonly policy: RoomPolicy;
   private readonly publicAppUrl: string;
   private broadcaster?: RoomBroadcaster;
+  private readonly maxRemoteListenersPerRoom: number;
+  private readonly activeListenersByRoom = new Map<string, Map<string, number>>();
   private readonly nowMs: () => number;
 
   constructor(deps: RoomServiceDeps) {
@@ -92,7 +97,37 @@ export class RoomService {
     this.policy = deps.policy;
     this.publicAppUrl = deps.publicAppUrl.replace(/\/$/, "");
     this.broadcaster = deps.broadcaster;
+    this.maxRemoteListenersPerRoom =
+      deps.maxRemoteListenersPerRoom ?? DEFAULT_MAX_REMOTE_LISTENERS_PER_ROOM;
     this.nowMs = deps.nowMs ?? (() => Date.now());
+  }
+
+  releaseListener(roomId: string, participantId: string): void {
+    const roomListeners = this.activeListenersByRoom.get(roomId);
+    if (!roomListeners) return;
+    roomListeners.delete(participantId);
+    if (roomListeners.size === 0) {
+      this.activeListenersByRoom.delete(roomId);
+    }
+  }
+
+  releaseRoomListeners(roomId: string): void {
+    this.activeListenersByRoom.delete(roomId);
+  }
+
+  private getPrunedRoomListeners(roomId: string, nowMs: number): Map<string, number> {
+    let roomListeners = this.activeListenersByRoom.get(roomId);
+    if (!roomListeners) {
+      roomListeners = new Map<string, number>();
+      this.activeListenersByRoom.set(roomId, roomListeners);
+      return roomListeners;
+    }
+    for (const [pid, expiresAtMs] of roomListeners.entries()) {
+      if (expiresAtMs <= nowMs) {
+        roomListeners.delete(pid);
+      }
+    }
+    return roomListeners;
   }
 
   setBroadcaster(broadcaster: RoomBroadcaster): void {
@@ -609,12 +644,32 @@ export class RoomService {
       throw new AppError(503, "MEDIA_UNAVAILABLE", "Media listener service unavailable");
     }
 
+    const nowMs = this.nowMs();
+    const roomListeners = this.getPrunedRoomListeners(roomId, nowMs);
+    const alreadyListening = roomListeners.has(participantId);
+    if (!alreadyListening && roomListeners.size >= this.maxRemoteListenersPerRoom) {
+      throw new AppError(
+        429,
+        "RATE_LIMITED",
+        this.maxRemoteListenersPerRoom === 0
+          ? "Remote listener audio is disabled for this room"
+          : "Remote listener capacity reached for this room",
+        { maxRemoteListeners: this.maxRemoteListenersPerRoom }
+      );
+    }
+
     try {
       const grant = await this.mediaService.createListenerReceiveToken(
         room.livekitRoomName,
         listenerMediaIdentity(participant.livekitIdentity)
       );
-      return MediaGrantSchema.parse(grant);
+      const parsed = MediaGrantSchema.parse(grant);
+      const expiresAtMs = Date.parse(parsed.expiresAt);
+      roomListeners.set(
+        participantId,
+        Number.isFinite(expiresAtMs) ? expiresAtMs : nowMs + this.policy.speaking.host_media_token_ttl_seconds * 1000
+      );
+      return parsed;
     } catch (err) {
       if (err instanceof MediaServiceError) {
         throw new AppError(503, "MEDIA_UNAVAILABLE", "Media service unavailable");
@@ -662,6 +717,8 @@ export class RoomService {
 
       return { alreadyEnded: false, livekitRoomName: room.livekitRoomName };
     });
+
+    this.releaseRoomListeners(roomId);
 
     if (!result.alreadyEnded) {
       try {

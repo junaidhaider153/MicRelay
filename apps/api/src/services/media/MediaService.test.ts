@@ -395,4 +395,69 @@ describe("LiveKitMediaService", () => {
     // Both concurrent calls are dispatched to halve WAN latency, and any non-404 SFU failure rejects fail-closed.
     expect(mock.removeParticipant).toHaveBeenCalledTimes(1);
   });
+
+  it("enforces exact LiveKit JWT grants and TTL bounds for host, speaker, and listener token roles (MR-04)", async () => {
+    const { client } = createMockRoomService();
+    const fixedNowMs = 1_766_150_000_000;
+    const service = new LiveKitMediaService({
+      livekitUrl: CLOUD_URL,
+      apiKey: TEST_API_KEY,
+      apiSecret: TEST_API_SECRET,
+      roomServiceClient: client,
+      nowMs: () => fixedNowMs,
+    });
+
+    const hostGrant = await service.createHostReceiveToken("room_grants_1", "host_room_1");
+    const speakerGrant = await service.createSpeakerPublishToken(
+      "room_grants_1",
+      speakerIdentity("p_alice", "6b6e0d2e-9c12-4a28-9a51-20c11b021a77"),
+      180
+    );
+    const listenerGrant = await service.createListenerReceiveToken(
+      "room_grants_1",
+      listenerMediaIdentity("p_bob")
+    );
+
+    const hostJwt = decodeJwtPayload(hostGrant.token);
+    expect(hostJwt.sub).toBe("host_room_1");
+    expect(hostJwt.video).toEqual({
+      roomJoin: true,
+      room: "room_grants_1",
+      canPublish: true,
+      canSubscribe: true,
+      canPublishData: false,
+      canPublishSources: ["microphone"],
+    });
+    expect((hostJwt.exp ?? 0) - (hostJwt.nbf ?? hostJwt.iat ?? 0)).toBe(
+      DEFAULT_HOST_TOKEN_TTL_SECONDS
+    );
+
+    const speakerJwt = decodeJwtPayload(speakerGrant.token);
+    expect(speakerJwt.sub).toBe("p_alice.6b6e0d2e");
+    expect(speakerJwt.video).toEqual({
+      roomJoin: true,
+      room: "room_grants_1",
+      canPublish: true,
+      canSubscribe: true,
+      canPublishData: false,
+      canPublishSources: ["microphone"],
+    });
+    expect((speakerJwt.exp ?? 0) - (speakerJwt.nbf ?? speakerJwt.iat ?? 0)).toBeLessThanOrEqual(
+      MAX_SPEAKER_TOKEN_TTL_SECONDS
+    );
+
+    const listenerJwt = decodeJwtPayload(listenerGrant.token);
+    expect(listenerJwt.sub).toBe("listener_p_bob");
+    expect(listenerJwt.video).toEqual({
+      roomJoin: true,
+      room: "room_grants_1",
+      canPublish: false,
+      canSubscribe: true,
+      canPublishData: false,
+    });
+    expect(listenerJwt.video?.canPublishSources).toBeUndefined();
+    expect((listenerJwt.exp ?? 0) - (listenerJwt.nbf ?? listenerJwt.iat ?? 0)).toBe(
+      DEFAULT_HOST_TOKEN_TTL_SECONDS
+    );
+  });
 });

@@ -90,6 +90,7 @@ export function createApp({
         mediaService: mediaService!,
         policy: resolvedPolicy,
         publicAppUrl: env.PUBLIC_APP_URL,
+        maxRemoteListenersPerRoom: env.MAX_REMOTE_LISTENERS_PER_ROOM,
       });
     const activeRoomService = roomService;
     queueService =
@@ -107,6 +108,12 @@ export function createApp({
             policy: resolvedPolicy,
             getSnapshot: (roomId) => activeRoomService.getSnapshot(roomId),
             logger,
+            onParticipantRemoved: (roomId, participantId) => {
+              activeRoomService.releaseListener(roomId, participantId);
+            },
+            onRoomEnded: (roomId) => {
+              activeRoomService.releaseRoomListeners(roomId);
+            },
           })
         : undefined);
   } else if (providedModerationService) {
@@ -115,6 +122,7 @@ export function createApp({
 
   // Optional LiveKit webhook hardening (TDD §2.3b, T2.6) — mounted BEFORE express.json() for raw body signature verification.
   if (env.LIVEKIT_WEBHOOKS_ENABLED && prisma && mediaService && moderationService) {
+    const activeRoomServiceForWebhooks = roomService;
     app.use(
       "/api/v1",
       createWebhooksRouter({
@@ -122,6 +130,13 @@ export function createApp({
         mediaService,
         moderationService,
         logger,
+        ...(activeRoomServiceForWebhooks
+          ? {
+              onListenerLeft: (roomId, participantId) => {
+                activeRoomServiceForWebhooks.releaseListener(roomId, participantId);
+              },
+            }
+          : {}),
       })
     );
   }

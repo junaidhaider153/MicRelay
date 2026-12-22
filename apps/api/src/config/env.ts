@@ -21,6 +21,7 @@ export const EnvSchema = z
     SERVE_WEB: BooleanStringSchema,
     TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
     LIVEKIT_WEBHOOKS_ENABLED: BooleanStringSchema,
+    MAX_REMOTE_LISTENERS_PER_ROOM: z.coerce.number().int().min(0).max(100).default(25),
     SESSION_JWT_SECRET: z.string().optional(),
     INVITE_HMAC_SECRET: z.string().optional(),
     DATABASE_URL: z.string().optional(),

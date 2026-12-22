@@ -22,6 +22,8 @@ export interface ModerationServiceDeps {
   broadcaster?: RoomBroadcaster;
   onSessionActivated?: (roomId: string, sessionId: string) => void;
   onRevokeFailed?: (roomId: string, reason: SessionEndReason) => void;
+  onParticipantRemoved?: (roomId: string, participantId: string) => void;
+  onRoomEnded?: (roomId: string) => void;
   nowMs?: () => number;
   /** Test-only hook (TESTING_STRATEGY.md §2.6): skips FOR UPDATE to prove Layer 2 DB index alone enforces mutex. */
   skipRowLockForTest?: boolean;
@@ -129,6 +131,8 @@ export class ModerationService {
   private broadcaster?: RoomBroadcaster;
   private onSessionActivated?: (roomId: string, sessionId: string) => void;
   private onRevokeFailed?: (roomId: string, reason: SessionEndReason) => void;
+  private readonly onParticipantRemoved?: (roomId: string, participantId: string) => void;
+  private readonly onRoomEnded?: (roomId: string) => void;
   private readonly nowMs: () => number;
   private readonly skipRowLockForTest: boolean;
 
@@ -143,6 +147,8 @@ export class ModerationService {
     this.broadcaster = deps.broadcaster;
     this.onSessionActivated = deps.onSessionActivated;
     this.onRevokeFailed = deps.onRevokeFailed;
+    this.onParticipantRemoved = deps.onParticipantRemoved;
+    this.onRoomEnded = deps.onRoomEnded;
     this.nowMs = deps.nowMs ?? (() => Date.now());
     this.skipRowLockForTest = deps.skipRowLockForTest ?? false;
   }
@@ -1035,6 +1041,7 @@ export class ModerationService {
 
     // Immediately evict control sockets (suppressing duplicate participant:left & grace timer).
     this.broadcaster?.disconnectParticipant(input.participantId);
+    this.onParticipantRemoved?.(input.roomId, input.participantId);
 
     const snapshot = await this.getSnapshot(input.roomId);
     this.broadcaster?.emitParticipantLeft(
@@ -1052,12 +1059,14 @@ export class ModerationService {
   }
 
   async endRoom(roomId: string): Promise<RoomSnapshot> {
-    return this.endActiveSession({
+    const snapshot = await this.endActiveSession({
       roomId,
       reason: "ROOM_ENDED",
       actorType: "HOST",
       actorId: null,
     });
+    this.onRoomEnded?.(roomId);
+    return snapshot;
   }
 
   /**

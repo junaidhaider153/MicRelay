@@ -35,25 +35,31 @@ function createMockMediaService() {
   const ensureRoom = vi.fn<IMediaService["ensureRoom"]>().mockResolvedValue(undefined);
   const createHostReceiveToken = vi
     .fn<IMediaService["createHostReceiveToken"]>()
-    .mockResolvedValue({
-      livekitUrl: "wss://demo.livekit.cloud",
-      token: "mock-host-receive-jwt",
-      expiresAt: "2026-12-20T00:00:00.000Z",
-    });
+    .mockImplementation(() =>
+      Promise.resolve({
+        livekitUrl: "wss://demo.livekit.cloud",
+        token: "mock-host-receive-jwt",
+        expiresAt: new Date(Date.now() + 900_000).toISOString(),
+      })
+    );
   const createListenerReceiveToken = vi
     .fn<NonNullable<IMediaService["createListenerReceiveToken"]>>()
-    .mockResolvedValue({
-      livekitUrl: "wss://demo.livekit.cloud",
-      token: "mock-listener-receive-jwt",
-      expiresAt: "2026-12-20T00:00:00.000Z",
-    });
+    .mockImplementation(() =>
+      Promise.resolve({
+        livekitUrl: "wss://demo.livekit.cloud",
+        token: "mock-listener-receive-jwt",
+        expiresAt: new Date(Date.now() + 900_000).toISOString(),
+      })
+    );
   const createSpeakerPublishToken = vi
     .fn<IMediaService["createSpeakerPublishToken"]>()
-    .mockResolvedValue({
-      livekitUrl: "wss://demo.livekit.cloud",
-      token: "mock-speaker-publish-jwt",
-      expiresAt: "2026-12-19T23:30:00.000Z",
-    });
+    .mockImplementation(() =>
+      Promise.resolve({
+        livekitUrl: "wss://demo.livekit.cloud",
+        token: "mock-speaker-publish-jwt",
+        expiresAt: new Date(Date.now() + 180_000).toISOString(),
+      })
+    );
   const revokeSpeakerPublish = vi
     .fn<IMediaService["revokeSpeakerPublish"]>()
     .mockResolvedValue(undefined);
@@ -81,7 +87,10 @@ function createMockMediaService() {
   };
 }
 
-function buildTestApp(opts?: { policyOverride?: RoomPolicy }) {
+function buildTestApp(opts?: {
+  policyOverride?: RoomPolicy;
+  maxRemoteListenersPerRoom?: number;
+}) {
   const policy = opts?.policyOverride ?? basePolicy;
   const media = createMockMediaService();
   const authService = new AuthService({
@@ -97,6 +106,9 @@ function buildTestApp(opts?: { policyOverride?: RoomPolicy }) {
     PUBLIC_APP_URL: "https://micrelay.example",
     TRUST_PROXY: "0",
     DATABASE_URL: TEST_DB_URL,
+    ...(opts?.maxRemoteListenersPerRoom !== undefined
+      ? { MAX_REMOTE_LISTENERS_PER_ROOM: String(opts.maxRemoteListenersPerRoom) }
+      : {}),
   });
 
   const app = createApp({
@@ -569,5 +581,91 @@ describe("Room lifecycle, auth, and rate-limit REST API (T1.2)", () => {
       .set("Authorization", `Bearer ${joined2.participantToken}`);
     expect(endedRes.status).toBe(409);
     expect(endedRes.body).toMatchObject({ error: { code: "ROOM_ENDED" } });
+  });
+
+  it("enforces server-side maxRemoteListenersPerRoom cap, allows renewal, frees slots on kick, and blocks when cap is 0 (MR-04)", async () => {
+    const { app } = buildTestApp({ maxRemoteListenersPerRoom: 2 });
+
+    const created = CreateRoomResponseSchema.parse(
+      (await request(app).post("/api/v1/rooms").send({ title: "Capped Hybrid Q&A" })).body
+    );
+
+    const joinParticipant = async (name: string) =>
+      JoinRoomResponseSchema.parse(
+        (
+          await request(app)
+            .post(`/api/v1/rooms/${created.roomId}/join`)
+            .send({ publicCode: created.publicCode, displayName: name })
+        ).body
+      );
+
+    const p1 = await joinParticipant("Listener 1");
+    const p2 = await joinParticipant("Listener 2");
+    const p3 = await joinParticipant("Listener 3");
+
+    // 2 distinct attendees fill the cap
+    expect(
+      (
+        await request(app)
+          .post(`/api/v1/rooms/${created.roomId}/media/listener-token`)
+          .set("Authorization", `Bearer ${p1.participantToken}`)
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await request(app)
+          .post(`/api/v1/rooms/${created.roomId}/media/listener-token`)
+          .set("Authorization", `Bearer ${p2.participantToken}`)
+      ).status
+    ).toBe(200);
+
+    // Existing listener renewing does NOT double-count against the cap
+    expect(
+      (
+        await request(app)
+          .post(`/api/v1/rooms/${created.roomId}/media/listener-token`)
+          .set("Authorization", `Bearer ${p1.participantToken}`)
+      ).status
+    ).toBe(200);
+
+    // 3rd distinct attendee is rejected with 429 RATE_LIMITED
+    const cappedRes = await request(app)
+      .post(`/api/v1/rooms/${created.roomId}/media/listener-token`)
+      .set("Authorization", `Bearer ${p3.participantToken}`);
+    expect(cappedRes.status).toBe(429);
+    expect(cappedRes.body).toMatchObject({ error: { code: "RATE_LIMITED" } });
+
+    // Kicking p1 frees their listener slot so p3 can now listen
+    const kickRes = await request(app)
+      .post(`/api/v1/rooms/${created.roomId}/participants/${p1.participantId}/remove`)
+      .set("Authorization", `Bearer ${created.hostToken}`)
+      .send({ idempotencyKey: crypto.randomUUID(), ban: false });
+    expect(kickRes.status).toBe(200);
+
+    expect(
+      (
+        await request(app)
+          .post(`/api/v1/rooms/${created.roomId}/media/listener-token`)
+          .set("Authorization", `Bearer ${p3.participantToken}`)
+      ).status
+    ).toBe(200);
+
+    // Strict PA-only mode (cap = 0): rejects all listener tokens
+    const { app: strictPaApp } = buildTestApp({ maxRemoteListenersPerRoom: 0 });
+    const paRoom = CreateRoomResponseSchema.parse(
+      (await request(strictPaApp).post("/api/v1/rooms").send({ title: "PA-Only Hall" })).body
+    );
+    const paGuest = JoinRoomResponseSchema.parse(
+      (
+        await request(strictPaApp)
+          .post(`/api/v1/rooms/${paRoom.roomId}/join`)
+          .send({ publicCode: paRoom.publicCode, displayName: "Hall Guest" })
+      ).body
+    );
+    const disabledRes = await request(strictPaApp)
+      .post(`/api/v1/rooms/${paRoom.roomId}/media/listener-token`)
+      .set("Authorization", `Bearer ${paGuest.participantToken}`);
+    expect(disabledRes.status).toBe(429);
+    expect(disabledRes.body).toMatchObject({ error: { code: "RATE_LIMITED" } });
   });
 });

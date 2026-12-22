@@ -20,7 +20,11 @@ Please report security issues privately to the repository maintainers before ope
 
 ## Token Model (v1.4)
 - Host / projector / participant JWTs (`jose`, HS256, distinct `aud`, 12 h max, never beyond room expiry). Host token persisted in `localStorage`; projector token travels in the URL fragment; neither ever in query strings or logs.
-- LiveKit tokens: speaker 180 s (`canSubscribe:false`); host receive-only, re-issued on demand. TTL limits only the initial connect — revoke with `removeParticipant` (+ `revokeTokenTs`, a bigint in **seconds**, on LiveKit Cloud). Speaker LiveKit identities are per speaking session (ADR-023). The webhook reaper is optional hardening.
+- LiveKit tokens (ADR-027):
+  - **Speaker:** `<= 180 s` TTL, `canPublish: true`, `canSubscribe: true` (to hear opt-in Host Talkback), `canPublishData: false`, `canPublishSources: [MICROPHONE]`. Per-session LiveKit identity (ADR-023); private `speaker:grant` only.
+  - **Host:** `900 s` TTL (re-issued on demand), `canSubscribe: true`, `canPublish: true` (`canPublishSources: [MICROPHONE]`) for opt-in Hold-to-Reply Talkback (mic never captured until explicitly enabled; local playback auto-mutes while holding PTT).
+  - **Opt-in Remote Listener (`POST /media/listener-token`):** OFF by default (zero LiveKit token on `/join`), strict receive-only (`canPublish: false`, `canSubscribe: true`, `canPublishData: false`), server-capped via `MAX_REMOTE_LISTENERS_PER_ROOM` (default `25`; `0` disables for strict PA-only events), and evicted on kick/ban or room end.
+  - TTL limits only the initial connect — revoke with `removeParticipant` (+ `revokeTokenTs`, a bigint in **seconds**, on LiveKit Cloud). The webhook reaper is optional hardening.
 - Short-code join is an accepted, rate-limited convenience path (32^6 codes); the host can Lock the room; bans are best-effort (no accounts).
 
 ## Supply Chain
