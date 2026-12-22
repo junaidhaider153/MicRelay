@@ -187,6 +187,7 @@ export class SocketGateway implements RoomBroadcaster {
   private readonly disconnectGraceTimers = new Map<string, GraceTimerEntry>();
   private readonly forceDisconnectedCounts = new Map<string, number>();
   private readonly endedRooms = new Set<string>();
+  private readonly inFlightOps = new Set<Promise<unknown>>();
   private closed = false;
 
   constructor(deps: SocketGatewayDeps) {
@@ -207,6 +208,14 @@ export class SocketGateway implements RoomBroadcaster {
 
     this.registerAuthMiddleware();
     this.registerConnectionHandlers();
+  }
+
+  private trackOp<T>(promise: Promise<T>): Promise<T> {
+    this.inFlightOps.add(promise);
+    void promise.finally(() => {
+      this.inFlightOps.delete(promise);
+    });
+    return promise;
   }
 
   private createMeta(roomId: string, roomStateVersion: number) {
@@ -234,68 +243,79 @@ export class SocketGateway implements RoomBroadcaster {
 
   private registerAuthMiddleware(): void {
     this.io.use((socket, next) => {
-      void (async () => {
-        try {
-          const parsedAuth = SocketAuthSchema.safeParse(socket.handshake.auth);
-          if (!parsedAuth.success) {
-            next(createHandshakeError("UNAUTHORIZED"));
-            return;
-          }
-
-          const { token, roomId } = parsedAuth.data;
-          const actor = await this.authService.verifyToken(token, [
-            TOKEN_AUDIENCES.HOST,
-            TOKEN_AUDIENCES.PROJECTOR,
-            TOKEN_AUDIENCES.PARTICIPANT,
-          ]);
-
-          if (actor.roomId !== roomId) {
-            next(createHandshakeError("FORBIDDEN"));
-            return;
-          }
-
-          const room = await this.prisma.room.findUnique({
-            where: { id: roomId },
-            select: { id: true, status: true, expiresAt: true },
-          });
-          if (!room) {
-            next(createHandshakeError("ROOM_NOT_FOUND"));
-            return;
-          }
-          if (room.status === "ENDED" || room.expiresAt.getTime() <= Date.now()) {
-            next(createHandshakeError("ROOM_ENDED"));
-            return;
-          }
-
-          if (actor.role === "PARTICIPANT") {
-            const participant = await this.prisma.participant.findUnique({
-              where: { id: actor.participantId },
-              select: { roomId: true, connectionState: true },
-            });
-            if (!participant || participant.roomId !== roomId) {
+      if (this.closed) {
+        next(createHandshakeError("UNAUTHORIZED"));
+        return;
+      }
+      void this.trackOp(
+        (async () => {
+          try {
+            const parsedAuth = SocketAuthSchema.safeParse(socket.handshake.auth);
+            if (!parsedAuth.success) {
               next(createHandshakeError("UNAUTHORIZED"));
               return;
             }
-            if (
-              participant.connectionState === "REMOVED" ||
-              participant.connectionState === "BANNED"
-            ) {
-              next(createHandshakeError("PARTICIPANT_REMOVED"));
+
+            const { token, roomId } = parsedAuth.data;
+            const actor = await this.authService.verifyToken(token, [
+              TOKEN_AUDIENCES.HOST,
+              TOKEN_AUDIENCES.PROJECTOR,
+              TOKEN_AUDIENCES.PARTICIPANT,
+            ]);
+
+            if (actor.roomId !== roomId) {
+              next(createHandshakeError("FORBIDDEN"));
               return;
             }
-          }
 
-          socket.data.actor = actor;
-          next();
-        } catch (err) {
-          if (err instanceof AppError) {
-            next(createHandshakeError(err.code));
-            return;
+            if (this.closed) {
+              next(createHandshakeError("UNAUTHORIZED"));
+              return;
+            }
+
+            const room = await this.prisma.room.findUnique({
+              where: { id: roomId },
+              select: { id: true, status: true, expiresAt: true },
+            });
+            if (!room) {
+              next(createHandshakeError("ROOM_NOT_FOUND"));
+              return;
+            }
+            if (room.status === "ENDED" || room.expiresAt.getTime() <= Date.now()) {
+              next(createHandshakeError("ROOM_ENDED"));
+              return;
+            }
+
+            if (actor.role === "PARTICIPANT") {
+              const participant = await this.prisma.participant.findUnique({
+                where: { id: actor.participantId },
+                select: { roomId: true, connectionState: true },
+              });
+              if (!participant || participant.roomId !== roomId) {
+                next(createHandshakeError("UNAUTHORIZED"));
+                return;
+              }
+              if (
+                participant.connectionState === "REMOVED" ||
+                participant.connectionState === "BANNED"
+              ) {
+                next(createHandshakeError("PARTICIPANT_REMOVED"));
+                return;
+              }
+            }
+
+            socket.data.actor = actor;
+            next();
+          } catch (err) {
+            if (err instanceof AppError) {
+              next(createHandshakeError(err.code));
+              return;
+            }
+            this.logger.warn({ err }, "Socket handshake authentication error");
+            next(createHandshakeError("UNAUTHORIZED"));
           }
-          this.logger.warn({ err }, "Socket handshake authentication error");
-          next(createHandshakeError("UNAUTHORIZED"));
-        }
-      })();
+        })()
+      );
     });
   }
 
@@ -344,56 +364,68 @@ export class SocketGateway implements RoomBroadcaster {
       }
 
       // Send authoritative initial snapshot (and participant:joined if newly connected).
-      void (async () => {
-        try {
-          if (actor.role === "PARTICIPANT") {
-            const now = new Date();
-            await this.prisma.participant.updateMany({
-              where: {
-                id: actor.participantId,
-                roomId: actor.roomId,
-                connectionState: { in: ["CONNECTED", "DISCONNECTED"] },
-              },
-              data: {
-                connectionState: "CONNECTED",
-                lastSeenAt: now,
-              },
-            });
-          }
+      void this.trackOp(
+        (async () => {
+          try {
+            if (this.closed) return;
+            if (actor.role === "PARTICIPANT") {
+              const now = new Date();
+              await this.prisma.participant.updateMany({
+                where: {
+                  id: actor.participantId,
+                  roomId: actor.roomId,
+                  connectionState: { in: ["CONNECTED", "DISCONNECTED"] },
+                },
+                data: {
+                  connectionState: "CONNECTED",
+                  lastSeenAt: now,
+                },
+              });
+            }
 
-          await this.sendSnapshotToSocket(socket, actor.roomId);
+            if (this.closed) return;
+            await this.sendSnapshotToSocket(socket, actor.roomId);
 
-          if (actor.role === "PARTICIPANT" && shouldBroadcastJoined) {
-            await this.broadcastParticipantJoined(actor.roomId, actor.participantId);
+            if (!this.closed && actor.role === "PARTICIPANT" && shouldBroadcastJoined) {
+              await this.broadcastParticipantJoined(actor.roomId, actor.participantId);
+            }
+          } catch (err) {
+            if (!this.closed) {
+              this.logger.error({ err, roomId: actor.roomId }, "Error initializing socket connection");
+              this.emitControlError(socket, "INTERNAL_ERROR", "Failed to initialize room session");
+            }
           }
-        } catch (err) {
-          this.logger.error({ err, roomId: actor.roomId }, "Error initializing socket connection");
-          this.emitControlError(socket, "INTERNAL_ERROR", "Failed to initialize room session");
-        }
-      })();
+        })()
+      );
 
       const handleSnapshotRequest = (rawPayload: unknown) => {
-        void (async () => {
-          try {
-            if (!queueBucket.tryConsume()) {
-              this.emitControlError(socket, "RATE_LIMITED", "Too many socket requests");
-              return;
+        if (this.closed) return;
+        void this.trackOp(
+          (async () => {
+            try {
+              if (this.closed) return;
+              if (!queueBucket.tryConsume()) {
+                this.emitControlError(socket, "RATE_LIMITED", "Too many socket requests");
+                return;
+              }
+              const parsed = RoomJoinPayloadSchema.safeParse(rawPayload);
+              if (!parsed.success) {
+                this.emitControlError(socket, "VALIDATION_ERROR", "Invalid room payload");
+                return;
+              }
+              if (parsed.data.roomId !== actor.roomId) {
+                this.emitControlError(socket, "FORBIDDEN", "Cannot request snapshot for another room");
+                return;
+              }
+              await this.sendSnapshotToSocket(socket, actor.roomId);
+            } catch (err) {
+              if (!this.closed) {
+                this.logger.error({ err, roomId: actor.roomId }, "Error handling snapshot request");
+                this.emitControlError(socket, "INTERNAL_ERROR", "Failed to fetch room snapshot");
+              }
             }
-            const parsed = RoomJoinPayloadSchema.safeParse(rawPayload);
-            if (!parsed.success) {
-              this.emitControlError(socket, "VALIDATION_ERROR", "Invalid room payload");
-              return;
-            }
-            if (parsed.data.roomId !== actor.roomId) {
-              this.emitControlError(socket, "FORBIDDEN", "Cannot request snapshot for another room");
-              return;
-            }
-            await this.sendSnapshotToSocket(socket, actor.roomId);
-          } catch (err) {
-            this.logger.error({ err, roomId: actor.roomId }, "Error handling snapshot request");
-            this.emitControlError(socket, "INTERNAL_ERROR", "Failed to fetch room snapshot");
-          }
-        })();
+          })()
+        );
       };
 
       socket.on(ClientToServerEvents.ROOM_JOIN, handleSnapshotRequest);
@@ -401,164 +433,188 @@ export class SocketGateway implements RoomBroadcaster {
 
       // Participant queue events (raise-hand, submit-text, cancel)
       socket.on(ClientToServerEvents.QUEUE_RAISE_HAND, (rawPayload: unknown) => {
-        void (async () => {
-          let idempotencyKey: string | undefined;
-          try {
-            if (!this.queueHandlers) {
-              this.emitControlError(socket, "INTERNAL_ERROR", "Queue service is unavailable");
-              return;
+        if (this.closed) return;
+        void this.trackOp(
+          (async () => {
+            let idempotencyKey: string | undefined;
+            try {
+              if (this.closed) return;
+              if (!this.queueHandlers) {
+                this.emitControlError(socket, "INTERNAL_ERROR", "Queue service is unavailable");
+                return;
+              }
+              if (actor.role !== "PARTICIPANT") {
+                this.emitControlError(socket, "FORBIDDEN", "Only participants may raise a hand");
+                return;
+              }
+              if (!queueBucket.tryConsume()) {
+                this.emitControlError(socket, "RATE_LIMITED", "Too many queue requests");
+                return;
+              }
+              const parsed = QueueRaiseHandPayloadSchema.safeParse(rawPayload);
+              if (!parsed.success) {
+                this.emitControlError(socket, "VALIDATION_ERROR", "Invalid raise-hand payload");
+                return;
+              }
+              idempotencyKey = parsed.data.idempotencyKey;
+              await this.queueHandlers.onRaiseHand({
+                roomId: actor.roomId,
+                participantId: actor.participantId,
+                idempotencyKey,
+              });
+            } catch (err) {
+              if (err instanceof AppError) {
+                this.emitControlError(socket, err.code, err.message, idempotencyKey);
+                return;
+              }
+              if (!this.closed) {
+                this.logger.error({ err, roomId: actor.roomId }, "Error handling queue:raise-hand");
+                this.emitControlError(socket, "INTERNAL_ERROR", "Failed to raise hand", idempotencyKey);
+              }
             }
-            if (actor.role !== "PARTICIPANT") {
-              this.emitControlError(socket, "FORBIDDEN", "Only participants may raise a hand");
-              return;
-            }
-            if (!queueBucket.tryConsume()) {
-              this.emitControlError(socket, "RATE_LIMITED", "Too many queue requests");
-              return;
-            }
-            const parsed = QueueRaiseHandPayloadSchema.safeParse(rawPayload);
-            if (!parsed.success) {
-              this.emitControlError(socket, "VALIDATION_ERROR", "Invalid raise-hand payload");
-              return;
-            }
-            idempotencyKey = parsed.data.idempotencyKey;
-            await this.queueHandlers.onRaiseHand({
-              roomId: actor.roomId,
-              participantId: actor.participantId,
-              idempotencyKey,
-            });
-          } catch (err) {
-            if (err instanceof AppError) {
-              this.emitControlError(socket, err.code, err.message, idempotencyKey);
-              return;
-            }
-            this.logger.error({ err, roomId: actor.roomId }, "Error handling queue:raise-hand");
-            this.emitControlError(socket, "INTERNAL_ERROR", "Failed to raise hand", idempotencyKey);
-          }
-        })();
+          })()
+        );
       });
 
       socket.on(ClientToServerEvents.QUEUE_SUBMIT_TEXT, (rawPayload: unknown) => {
-        void (async () => {
-          let idempotencyKey: string | undefined;
-          try {
-            if (!this.queueHandlers) {
-              this.emitControlError(socket, "INTERNAL_ERROR", "Queue service is unavailable");
-              return;
+        if (this.closed) return;
+        void this.trackOp(
+          (async () => {
+            let idempotencyKey: string | undefined;
+            try {
+              if (this.closed) return;
+              if (!this.queueHandlers) {
+                this.emitControlError(socket, "INTERNAL_ERROR", "Queue service is unavailable");
+                return;
+              }
+              if (actor.role !== "PARTICIPANT") {
+                this.emitControlError(socket, "FORBIDDEN", "Only participants may submit questions");
+                return;
+              }
+              if (!queueBucket.tryConsume()) {
+                this.emitControlError(socket, "RATE_LIMITED", "Too many queue requests");
+                return;
+              }
+              const parsed = QueueSubmitTextPayloadSchema.safeParse(rawPayload);
+              if (!parsed.success) {
+                this.emitControlError(socket, "VALIDATION_ERROR", "Invalid text question payload");
+                return;
+              }
+              idempotencyKey = parsed.data.idempotencyKey;
+              await this.queueHandlers.onSubmitText({
+                roomId: actor.roomId,
+                participantId: actor.participantId,
+                idempotencyKey,
+                textBody: parsed.data.textBody,
+              });
+            } catch (err) {
+              if (err instanceof AppError) {
+                this.emitControlError(socket, err.code, err.message, idempotencyKey);
+                return;
+              }
+              if (!this.closed) {
+                this.logger.error({ err, roomId: actor.roomId }, "Error handling queue:submit-text");
+                this.emitControlError(
+                  socket,
+                  "INTERNAL_ERROR",
+                  "Failed to submit text question",
+                  idempotencyKey
+                );
+              }
             }
-            if (actor.role !== "PARTICIPANT") {
-              this.emitControlError(socket, "FORBIDDEN", "Only participants may submit questions");
-              return;
-            }
-            if (!queueBucket.tryConsume()) {
-              this.emitControlError(socket, "RATE_LIMITED", "Too many queue requests");
-              return;
-            }
-            const parsed = QueueSubmitTextPayloadSchema.safeParse(rawPayload);
-            if (!parsed.success) {
-              this.emitControlError(socket, "VALIDATION_ERROR", "Invalid text question payload");
-              return;
-            }
-            idempotencyKey = parsed.data.idempotencyKey;
-            await this.queueHandlers.onSubmitText({
-              roomId: actor.roomId,
-              participantId: actor.participantId,
-              idempotencyKey,
-              textBody: parsed.data.textBody,
-            });
-          } catch (err) {
-            if (err instanceof AppError) {
-              this.emitControlError(socket, err.code, err.message, idempotencyKey);
-              return;
-            }
-            this.logger.error({ err, roomId: actor.roomId }, "Error handling queue:submit-text");
-            this.emitControlError(
-              socket,
-              "INTERNAL_ERROR",
-              "Failed to submit text question",
-              idempotencyKey
-            );
-          }
-        })();
+          })()
+        );
       });
 
       socket.on(ClientToServerEvents.QUEUE_CANCEL, (rawPayload: unknown) => {
-        void (async () => {
-          try {
-            if (!this.queueHandlers) {
-              this.emitControlError(socket, "INTERNAL_ERROR", "Queue service is unavailable");
-              return;
+        if (this.closed) return;
+        void this.trackOp(
+          (async () => {
+            try {
+              if (this.closed) return;
+              if (!this.queueHandlers) {
+                this.emitControlError(socket, "INTERNAL_ERROR", "Queue service is unavailable");
+                return;
+              }
+              if (actor.role !== "PARTICIPANT") {
+                this.emitControlError(socket, "FORBIDDEN", "Only participants may cancel requests");
+                return;
+              }
+              if (!queueBucket.tryConsume()) {
+                this.emitControlError(socket, "RATE_LIMITED", "Too many queue requests");
+                return;
+              }
+              const parsed = QueueCancelPayloadSchema.safeParse(rawPayload);
+              if (!parsed.success) {
+                this.emitControlError(socket, "VALIDATION_ERROR", "Invalid cancel payload");
+                return;
+              }
+              await this.queueHandlers.onCancel({
+                roomId: actor.roomId,
+                participantId: actor.participantId,
+                requestId: parsed.data.requestId,
+              });
+            } catch (err) {
+              if (err instanceof AppError) {
+                this.emitControlError(socket, err.code, err.message);
+                return;
+              }
+              if (!this.closed) {
+                this.logger.error({ err, roomId: actor.roomId }, "Error handling queue:cancel");
+                this.emitControlError(socket, "INTERNAL_ERROR", "Failed to cancel request");
+              }
             }
-            if (actor.role !== "PARTICIPANT") {
-              this.emitControlError(socket, "FORBIDDEN", "Only participants may cancel requests");
-              return;
-            }
-            if (!queueBucket.tryConsume()) {
-              this.emitControlError(socket, "RATE_LIMITED", "Too many queue requests");
-              return;
-            }
-            const parsed = QueueCancelPayloadSchema.safeParse(rawPayload);
-            if (!parsed.success) {
-              this.emitControlError(socket, "VALIDATION_ERROR", "Invalid cancel payload");
-              return;
-            }
-            await this.queueHandlers.onCancel({
-              roomId: actor.roomId,
-              participantId: actor.participantId,
-              requestId: parsed.data.requestId,
-            });
-          } catch (err) {
-            if (err instanceof AppError) {
-              this.emitControlError(socket, err.code, err.message);
-              return;
-            }
-            this.logger.error({ err, roomId: actor.roomId }, "Error handling queue:cancel");
-            this.emitControlError(socket, "INTERNAL_ERROR", "Failed to cancel request");
-          }
-        })();
+          })()
+        );
       });
 
       // Host emergency cut over control socket (HOST only, cutBucket 10/10s)
       socket.on(ClientToServerEvents.MODERATION_CUT, (rawPayload: unknown) => {
-        void (async () => {
-          let idempotencyKey: string | undefined;
-          try {
-            if (!this.moderationHandlers) {
-              this.emitControlError(socket, "INTERNAL_ERROR", "Moderation service is unavailable");
-              return;
+        if (this.closed) return;
+        void this.trackOp(
+          (async () => {
+            let idempotencyKey: string | undefined;
+            try {
+              if (this.closed) return;
+              if (!this.moderationHandlers) {
+                this.emitControlError(socket, "INTERNAL_ERROR", "Moderation service is unavailable");
+                return;
+              }
+              if (actor.role !== "HOST") {
+                this.emitControlError(socket, "FORBIDDEN", "Only hosts may cut the active speaker");
+                return;
+              }
+              if (!cutBucket.tryConsume()) {
+                this.emitControlError(socket, "RATE_LIMITED", "Too many cut requests");
+                return;
+              }
+              const parsed = ModerationCutPayloadSchema.safeParse(rawPayload);
+              if (!parsed.success) {
+                this.emitControlError(socket, "VALIDATION_ERROR", "Invalid cut payload");
+                return;
+              }
+              idempotencyKey = parsed.data.idempotencyKey;
+              await this.moderationHandlers.onCut({
+                roomId: actor.roomId,
+                idempotencyKey,
+              });
+            } catch (err) {
+              if (err instanceof AppError) {
+                this.emitControlError(socket, err.code, err.message, idempotencyKey);
+                return;
+              }
+              if (!this.closed) {
+                this.logger.error({ err, roomId: actor.roomId }, "Error handling moderation:cut");
+                this.emitControlError(
+                  socket,
+                  "INTERNAL_ERROR",
+                  "Failed to cut active speaker",
+                  idempotencyKey
+                );
+              }
             }
-            if (actor.role !== "HOST") {
-              this.emitControlError(socket, "FORBIDDEN", "Only hosts may cut the active speaker");
-              return;
-            }
-            if (!cutBucket.tryConsume()) {
-              this.emitControlError(socket, "RATE_LIMITED", "Too many cut requests");
-              return;
-            }
-            const parsed = ModerationCutPayloadSchema.safeParse(rawPayload);
-            if (!parsed.success) {
-              this.emitControlError(socket, "VALIDATION_ERROR", "Invalid cut payload");
-              return;
-            }
-            idempotencyKey = parsed.data.idempotencyKey;
-            await this.moderationHandlers.onCut({
-              roomId: actor.roomId,
-              idempotencyKey,
-            });
-          } catch (err) {
-            if (err instanceof AppError) {
-              this.emitControlError(socket, err.code, err.message, idempotencyKey);
-              return;
-            }
-            this.logger.error({ err, roomId: actor.roomId }, "Error handling moderation:cut");
-            this.emitControlError(
-              socket,
-              "INTERNAL_ERROR",
-              "Failed to cut active speaker",
-              idempotencyKey
-            );
-          }
-        })();
+          })()
+        );
       });
 
       // P1 optional: numeric audio meter relay (0..1 only, host -> projector sockets only)
@@ -676,58 +732,62 @@ export class SocketGateway implements RoomBroadcaster {
     const timer = setTimeout(() => {
       this.disconnectGraceTimers.delete(participantId);
 
-      void (async () => {
-        try {
-          if (this.closed || this.endedRooms.has(roomId)) {
-            return;
+      void this.trackOp(
+        (async () => {
+          try {
+            if (this.closed || this.endedRooms.has(roomId)) {
+              return;
+            }
+            if (this.isParticipantConnected(participantId)) {
+              return;
+            }
+
+            const updated = await this.prisma.participant.updateMany({
+              where: {
+                id: participantId,
+                roomId,
+                connectionState: "CONNECTED",
+              },
+              data: {
+                connectionState: "DISCONNECTED",
+                lastSeenAt: new Date(),
+              },
+            });
+
+            if (updated.count === 0 || this.closed || this.endedRooms.has(roomId)) {
+              return;
+            }
+
+            const [room, participantCount] = await Promise.all([
+              this.prisma.room.findUnique({
+                where: { id: roomId },
+                select: { version: true, status: true },
+              }),
+              this.prisma.participant.count({
+                where: { roomId, connectionState: "CONNECTED" },
+              }),
+            ]);
+
+            if (!room || room.status === "ENDED" || this.closed || this.endedRooms.has(roomId)) {
+              return;
+            }
+
+            const payload = ParticipantLeftPayloadSchema.parse({
+              ...this.createMeta(roomId, room.version),
+              participantId,
+              participantCount,
+            });
+            this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.PARTICIPANT_LEFT, payload);
+          } catch (err) {
+            if (!this.closed) {
+              this.logger.error(
+                { err, roomId, participantId },
+                "Error processing participant disconnect grace expiry"
+              );
+            }
           }
-          if (this.isParticipantConnected(participantId)) {
-            return;
-          }
-
-          const updated = await this.prisma.participant.updateMany({
-            where: {
-              id: participantId,
-              roomId,
-              connectionState: "CONNECTED",
-            },
-            data: {
-              connectionState: "DISCONNECTED",
-              lastSeenAt: new Date(),
-            },
-          });
-
-          if (updated.count === 0) {
-            return;
-          }
-
-          const [room, participantCount] = await Promise.all([
-            this.prisma.room.findUnique({
-              where: { id: roomId },
-              select: { version: true, status: true },
-            }),
-            this.prisma.participant.count({
-              where: { roomId, connectionState: "CONNECTED" },
-            }),
-          ]);
-
-          if (!room || room.status === "ENDED" || this.endedRooms.has(roomId)) {
-            return;
-          }
-
-          const payload = ParticipantLeftPayloadSchema.parse({
-            ...this.createMeta(roomId, room.version),
-            participantId,
-            participantCount,
-          });
-          this.io.to(roomChannel(roomId)).emit(ServerToClientEvents.PARTICIPANT_LEFT, payload);
-        } catch (err) {
-          this.logger.error(
-            { err, roomId, participantId },
-            "Error processing participant disconnect grace expiry"
-          );
-        }
-      })();
+        })()
+      );
     }, this.disconnectGraceMs);
 
     this.disconnectGraceTimers.set(participantId, { roomId, timer });
@@ -901,5 +961,10 @@ export class SocketGateway implements RoomBroadcaster {
     await new Promise<void>((resolve) => {
       void this.io.close(() => resolve());
     });
+
+    // Drain any in-flight async auth/init/event/grace DB handlers so no background writes outlive close().
+    while (this.inFlightOps.size > 0) {
+      await Promise.allSettled(Array.from(this.inFlightOps));
+    }
   }
 }

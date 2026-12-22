@@ -165,6 +165,13 @@ export class ModerationService {
     this.onRevokeFailed = callback;
   }
 
+  /** Drains any in-flight per-room end flows before server shutdown/teardown completes. */
+  async waitForIdle(): Promise<void> {
+    while (this.inFlightEnds.size > 0) {
+      await Promise.allSettled(Array.from(this.inFlightEnds.values()));
+    }
+  }
+
   private now(): Date {
     return new Date(this.nowMs());
   }

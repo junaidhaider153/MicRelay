@@ -285,6 +285,7 @@ export function createRealtimeServer(options: CreateRealtimeServerOptions): Real
       mediaService: options.mediaService,
       policy: resolvedPolicy,
       publicAppUrl: options.env.PUBLIC_APP_URL,
+      maxRemoteListenersPerRoom: options.env.MAX_REMOTE_LISTENERS_PER_ROOM,
     });
   }
 
@@ -306,6 +307,12 @@ export function createRealtimeServer(options: CreateRealtimeServerOptions): Real
       policy: resolvedPolicy,
       getSnapshot: (roomId) => activeRoomService.getSnapshot(roomId),
       logger: options.logger,
+      onParticipantRemoved: (roomId, participantId) => {
+        activeRoomService.releaseListener(roomId, participantId);
+      },
+      onRoomEnded: (roomId) => {
+        activeRoomService.releaseRoomListeners(roomId);
+      },
       skipRowLockForTest: options.skipRowLockForTest,
     });
   }
@@ -394,13 +401,19 @@ export function createRealtimeServer(options: CreateRealtimeServerOptions): Real
     reaperService,
     socketGateway,
     close: async () => {
-      if (reaperService) {
-        await reaperService.shutdown();
-      }
+      // Stop incoming Socket.IO traffic/timers and drain in-flight WS DB writes first,
+      // then shut down the reaper and wait for any in-flight moderation end flows.
       if (socketGateway) {
         await socketGateway.close();
       }
+      if (reaperService) {
+        await reaperService.shutdown();
+      }
+      if (moderationService) {
+        await moderationService.waitForIdle();
+      }
       if (httpServer.listening) {
+        httpServer.closeIdleConnections?.();
         await new Promise<void>((resolve, reject) => {
           httpServer.close((err) => {
             if (err) reject(err);
