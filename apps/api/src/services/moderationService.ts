@@ -132,6 +132,8 @@ export class ModerationService {
   private readonly nowMs: () => number;
   private readonly skipRowLockForTest: boolean;
 
+  private readonly inFlightEnds = new Map<string, Promise<RoomSnapshot>>();
+
   constructor(deps: ModerationServiceDeps) {
     this.prisma = deps.prisma;
     this.mediaService = deps.mediaService;
@@ -594,6 +596,25 @@ export class ModerationService {
    *   clear `active_speaker_id`, write `audit_logs`, commit, then broadcast `speaker:ended` + `queue:updated`.
    */
   async endActiveSession(input: EndActiveSessionInput): Promise<RoomSnapshot> {
+    const running = this.inFlightEnds.get(input.roomId);
+    if (running) {
+      // Cut / timeout / reaper calls join the flow already running; room end, kick and finish run after it.
+      const mustRunAfter =
+        input.reason === "ROOM_ENDED" ||
+        input.reason === "PARTICIPANT_REMOVED" ||
+        input.expectedParticipantId !== undefined;
+      if (!mustRunAfter) return running;
+      await running.catch(() => undefined);
+      return this.endActiveSession(input);
+    }
+    const run = this.runEndActiveSession(input).finally(() => {
+      this.inFlightEnds.delete(input.roomId);
+    });
+    this.inFlightEnds.set(input.roomId, run);
+    return run;
+  }
+
+  private async runEndActiveSession(input: EndActiveSessionInput): Promise<RoomSnapshot> {
     const now = this.now();
 
     const tx1 = await this.prisma.$transaction(async (tx) => {
@@ -771,7 +792,7 @@ export class ModerationService {
     // Step 3 (TX 2): Close session and return room to OPEN (or ENDED) ONLY after SFU confirmation.
     const endTime = this.now();
     const closedSession = await this.prisma.$transaction(async (tx) => {
-      await this.lockRoom(tx, input.roomId);
+      const current = await this.lockRoom(tx, input.roomId);
 
       const updatedSession = await tx.speakingSession.updateMany({
         where: { id: tx1.sessionId, endedAt: null },
@@ -780,6 +801,9 @@ export class ModerationService {
           endReason: input.reason,
         },
       });
+
+      // Another flow already closed this session: never overwrite newer room state.
+      if (updatedSession.count === 0 && input.reason !== "ROOM_ENDED") return false;
 
       if (tx1.requestId) {
         await tx.speakerRequest.updateMany({
@@ -794,7 +818,8 @@ export class ModerationService {
         });
       }
 
-      const nextStatus = input.reason === "ROOM_ENDED" ? "ENDED" : "OPEN";
+      const nextStatus =
+        input.reason === "ROOM_ENDED" || current.status === "ENDED" ? "ENDED" : "OPEN";
       await tx.room.update({
         where: { id: input.roomId },
         data: {
