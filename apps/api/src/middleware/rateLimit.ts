@@ -34,6 +34,7 @@ export function createRateLimiters(policy: RoomPolicy): AppRateLimiters {
   const codeLookupLimiter = rateLimit({
     windowMs,
     limit: policy.rate_limits.code_lookup_per_ip_per_minute,
+    skipSuccessfulRequests: true,
     standardHeaders: "draft-8",
     legacyHeaders: false,
     handler: sendRateLimited,

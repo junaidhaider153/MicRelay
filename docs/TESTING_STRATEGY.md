@@ -37,7 +37,7 @@
 ### 2.3 Security & Token Hygiene Tests
 - Participant `B` (not approved) sends `POST /speaker/cut` -> `403 FORBIDDEN`.
 - Participant `A` passes forged `participantId` of `B` in cancel request -> ignored/rejected (`403`).
-- `GET /rooms/lookup/:code` called 25 times in 1 minute from same IP -> `429 RATE_LIMITED`.
+- Shared venue-NAT join & code-lookup limits: `GET /rooms/lookup/:code` (60 valid lookups) and `POST /rooms/:roomId/join` (60 joins) from the same IP return zero `429` responses (`join_per_ip_per_minute: 300`, `codeLookupLimiter` uses `skipSuccessfulRequests: true`), while 20 invalid code lookups return `404` and the 21st invalid code returns `429 RATE_LIMITED`.
 - Verify `speaker:approved` broadcast to `room:<id>` matches `SpeakerApprovedPublicPayloadSchema` and NEVER contains `livekitToken`; ONLY private `speaker:grant` to `participant:<id>` includes it.
 - Verify `projectorToken` (`aud: "micrelay:projector"`) can read `GET /snapshot` and receive public broadcasts, but receives `403 FORBIDDEN` on `approve`, `cut`, `lock`, `spotlight`, and `end`.
 - Verify issued speaker LiveKit JWT `exp - iat <= 180` seconds and `video.canPublish === true`, `video.canSubscribe === false`.

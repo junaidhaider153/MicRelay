@@ -216,12 +216,26 @@ describe("Room lifecycle, auth, and rate-limit REST API (T1.2)", () => {
     expect(badJoinRes.status).toBe(403);
     expect(badJoinRes.body).toMatchObject({ error: { code: "FORBIDDEN" } });
 
-    // Rate limit on lookup (20/min/IP): we already sent 1 lookup above; 19 more succeed, 21st -> 429
-    for (let i = 0; i < 19; i += 1) {
+    // Venue-NAT rate limits (MR-02): 60 successful lookups and 60 joins from one IP get zero 429s;
+    // only failed lookups count toward the 20/min/IP brute-force limit, so the 21st wrong code -> 429.
+    for (let i = 0; i < 60; i += 1) {
       const ok = await request(app).get(`/api/v1/rooms/lookup/${created.publicCode}`);
       expect(ok.status).toBe(200);
     }
-    const throttled = await request(app).get(`/api/v1/rooms/lookup/${created.publicCode}`);
+
+    for (let i = 0; i < 60; i += 1) {
+      const joined = await request(app)
+        .post(`/api/v1/rooms/${created.roomId}/join`)
+        .send({ publicCode: created.publicCode, displayName: `Attendee ${i}` });
+      expect(joined.status).toBe(201);
+    }
+
+    for (let i = 0; i < 20; i += 1) {
+      const wrong = await request(app).get("/api/v1/rooms/lookup/ZZZZZZ");
+      expect(wrong.status).toBe(404);
+    }
+
+    const throttled = await request(app).get("/api/v1/rooms/lookup/ZZZZZZ");
     expect(throttled.status).toBe(429);
     expect(throttled.body).toMatchObject({ error: { code: "RATE_LIMITED" } });
   });

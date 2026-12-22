@@ -44,8 +44,8 @@ Common error codes: `VALIDATION_ERROR` (400), `UNAUTHORIZED` (401), `FORBIDDEN` 
 | :--- | :--- | :--- |
 | `POST /api/v1/rooms` | Host | Create room; returns `roomId`, `publicCode` (6 chars), `inviteUrl` (192-bit token), `hostToken`, read-only `projectorToken`, and host receive-only `livekitToken`. |
 | `GET /api/v1/rooms/:roomId` | Host | Fetch full host moderation state, room metadata, and audit summary. |
-| `POST /api/v1/rooms/:roomId/join` | Public / Attendee | Join by `inviteToken` (read from the URL fragment `#t=`, sent in the JSON body) or `publicCode` + `displayName` (+ optional `seatLabel`). Returns ephemeral `participantToken` and initial `snapshot`. **Zero LiveKit credentials issued.** |
-| `GET /api/v1/rooms/lookup/:publicCode` | Public | Rate-limited (`20/min/IP`) lookup converting 6-char short code into `roomId` and room title/status (never leaks host secrets). |
+| `POST /api/v1/rooms/:roomId/join` | Public / Attendee | Join by `inviteToken` (read from the URL fragment `#t=`, sent in the JSON body) or `publicCode` + `displayName` (+ optional `seatLabel`). Rate-limited (`300/min/IP` for shared venue Wi-Fi NATs). Returns ephemeral `participantToken` and initial `snapshot`. **Zero LiveKit credentials issued.** |
+| `GET /api/v1/rooms/lookup/:publicCode` | Public | Rate-limited (`20 failed lookups/min/IP`; successful lookups are skipped so shared venue Wi-Fi is not throttled) lookup converting 6-char short code into `roomId` and room title/status (never leaks host secrets). |
 | `GET /api/v1/rooms/:roomId/snapshot` | Host / Participant | Authoritative `RoomSnapshot` + `roomStateVersion` for initial render and reconnect reconciliation. |
 | `POST /api/v1/rooms/:roomId/lock` | Host | Idempotently set `rooms.locked` (`{ "locked": true | false }`, `LockRoomBodySchema`). Locked rooms reject new joins and new requests; already-queued requests can still be approved. |
 | `POST /api/v1/rooms/:roomId/media/host-token` | Host | Issue a fresh receive-only LiveKit token (call after *Start Audio Engine* and after any page refresh). |

@@ -13,7 +13,7 @@ MicRelay bridges untrusted audience smartphones to amplified venue Public Addres
 - Three-layer single-speaker mutex (PostgreSQL `FOR UPDATE` + partial unique index + LiveKit `canPublish`).
 - Short-TTL media tokens (`<= 180s`) and explicit backend re-authorization on reconnect.
 - Strict Zod runtime validation on all REST and Socket.IO payloads.
-- Rate limiting on room join, code guessing, hand raise, and failed auth.
+- Rate limiting on room join (`300/min/IP` for shared venue Wi-Fi NATs), code guessing (`20 failed lookups/min/IP`; successful lookups are not throttled), hand raise, and failed auth.
 
 ## Reporting a Vulnerability
 Please report security issues privately to the repository maintainers before opening a public issue. Include reproduction steps, affected component (`apps/api`, `apps/web`, `LiveKit`), and severity impact.

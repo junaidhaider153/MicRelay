@@ -26,7 +26,7 @@ auth:
   participant_session_ttl_hours: 12
 
 rate_limits:
-  join_per_ip_per_minute: 30
+  join_per_ip_per_minute: 300
   code_lookup_per_ip_per_minute: 20
   raise_hand_per_participant_per_minute: 5
   text_question_per_participant_per_minute: 3
