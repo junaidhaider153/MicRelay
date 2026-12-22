@@ -39,6 +39,31 @@ export interface CreateAppOptions {
   webDistDir?: string;
 }
 
+/**
+ * Resolves the built SPA directory (`apps/web/dist`) across local dev, Docker, and Netlify Server
+ * bundles where `import.meta.dirname` may differ from the repository root (`process.cwd()`).
+ */
+export function resolveWebDistDir(explicitDir?: string, cwd: string = process.cwd()): string {
+  if (explicitDir) {
+    return explicitDir;
+  }
+
+  const candidates = [
+    path.resolve(import.meta.dirname, "../../web/dist"),
+    path.resolve(import.meta.dirname, "../../../apps/web/dist"),
+    path.resolve(cwd, "apps/web/dist"),
+    path.resolve(cwd, "../web/dist"),
+  ];
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(path.join(candidate, "index.html"))) {
+      return candidate;
+    }
+  }
+
+  return candidates[2]!;
+}
+
 export function createApp({
   env,
   logger,
@@ -194,8 +219,7 @@ export function createApp({
   });
 
   if (env.SERVE_WEB) {
-    const resolvedWebDist =
-      webDistDir ?? path.resolve(import.meta.dirname, "../../web/dist");
+    const resolvedWebDist = resolveWebDistDir(webDistDir);
     const indexHtmlPath = path.join(resolvedWebDist, "index.html");
 
     if (fs.existsSync(indexHtmlPath)) {

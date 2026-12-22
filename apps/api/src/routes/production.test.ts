@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
-import { createApp } from "../app.js";
+import { createApp, resolveWebDistDir } from "../app.js";
 import { parseEnv } from "../config/env.js";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import { createLogger } from "../lib/logger.js";
@@ -110,6 +110,24 @@ describe("Production packaging, Helmet CSP, $PORT & LiveKit webhooks (T2.6)", ()
     const hostedEnv = parseEnv({ PORT: "10000", API_PORT: "4000", LIVEKIT_WEBHOOKS_ENABLED: "true" });
     expect(hostedEnv.API_PORT).toBe(10000);
     expect(hostedEnv.LIVEKIT_WEBHOOKS_ENABLED).toBe(true);
+  });
+
+  it("resolves apps/web/dist via process.cwd() fallback for bundled hosts like Netlify Server", () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "micrelay-netlify-cwd-"));
+    const cwdWebDist = path.join(tmpRoot, "apps", "web", "dist");
+    fs.mkdirSync(cwdWebDist, { recursive: true });
+    fs.writeFileSync(path.join(cwdWebDist, "index.html"), "<!doctype html><html></html>");
+
+    try {
+      // Explicit directory always wins
+      expect(resolveWebDistDir(cwdWebDist, tmpRoot)).toBe(cwdWebDist);
+
+      // When no explicit directory is given, resolveWebDistDir returns a valid existing dist path
+      const resolved = resolveWebDistDir(undefined, tmpRoot);
+      expect(fs.existsSync(path.join(resolved, "index.html"))).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 
   it("serves SPA routes with no-cache and LiveKit-compatible Helmet CSP while returning JSON 404 for unknown/poc API routes", async () => {
