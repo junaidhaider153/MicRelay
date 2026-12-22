@@ -67,6 +67,9 @@ async function start(): Promise<void> {
   if (realtime.socketGateway) {
     await realtime.socketGateway.reconcileBootPresence();
   }
+  if (realtime.purgeService) {
+    await realtime.purgeService.start();
+  }
 
   realtime.httpServer.listen(env.API_PORT, () => {
     logger.info(

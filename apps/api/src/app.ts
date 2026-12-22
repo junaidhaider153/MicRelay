@@ -21,6 +21,7 @@ import { createWebhooksRouter } from "./routes/webhooks.js";
 import type { AuthService } from "./services/authService.js";
 import type { IMediaService } from "./services/media/MediaService.js";
 import { ModerationService } from "./services/moderationService.js";
+import { PurgeService } from "./services/purgeService.js";
 import { QueueService } from "./services/queueService.js";
 import { ReaperService } from "./services/reaperService.js";
 import { RoomService } from "./services/roomService.js";
@@ -281,6 +282,7 @@ export interface CreateRealtimeServerOptions extends CreateAppOptions {
   disconnectGraceMsOverride?: number;
   reaperIntervalMsOverride?: number;
   disconnectCutMsOverride?: number;
+  purgeIntervalMsOverride?: number;
   skipRowLockForTest?: boolean;
 }
 
@@ -291,6 +293,7 @@ export interface RealtimeServerHandle {
   queueService?: QueueService;
   moderationService?: ModerationService;
   reaperService?: ReaperService;
+  purgeService?: PurgeService;
   socketGateway?: SocketGateway;
   close: () => Promise<void>;
 }
@@ -416,6 +419,19 @@ export function createRealtimeServer(options: CreateRealtimeServerOptions): Real
     reaperService = activeReaper;
   }
 
+  let purgeService: PurgeService | undefined;
+  if (options.prisma) {
+    const activeRoomServiceForPurge = roomService;
+    purgeService = new PurgeService({
+      prisma: options.prisma,
+      logger: options.logger,
+      purgeIntervalMsOverride: options.purgeIntervalMsOverride,
+      onRoomPurged: (roomId) => {
+        activeRoomServiceForPurge?.releaseRoomListeners(roomId);
+      },
+    });
+  }
+
   return {
     httpServer,
     app,
@@ -423,15 +439,19 @@ export function createRealtimeServer(options: CreateRealtimeServerOptions): Real
     queueService,
     moderationService,
     reaperService,
+    purgeService,
     socketGateway,
     close: async () => {
       // Stop incoming Socket.IO traffic/timers and drain in-flight WS DB writes first,
-      // then shut down the reaper and wait for any in-flight moderation end flows.
+      // then shut down the reaper, purge timer, and any in-flight moderation end flows.
       if (socketGateway) {
         await socketGateway.close();
       }
       if (reaperService) {
         await reaperService.shutdown();
+      }
+      if (purgeService) {
+        await purgeService.shutdown();
       }
       if (moderationService) {
         await moderationService.waitForIdle();
