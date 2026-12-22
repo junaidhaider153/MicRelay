@@ -49,10 +49,38 @@ test("approve-and-cut: single-speaker channel isolation, Spacebar emergency mute
     await pageB.getByRole("button", { name: /Raise Hand to Speak/i }).click();
     await expect(pageB.getByTestId("queue-rank")).toHaveText("In Queue — Position #2");
 
-    // 3. Host approves Zainab -> ONLY Zainab receives private speaker:grant (ENABLE MIC)
+    // 3. Before Start Audio Engine, Approve buttons are disabled (MR-06)
     const approveButtons = hostPage.getByRole("button", { name: /^Approve$/i });
     await expect(approveButtons).toHaveCount(2);
-    await approveButtons.first().click();
+    await expect(hostPage.getByText(/Start the audio engine first/i)).toBeVisible();
+    await expect(approveButtons.first()).toBeDisabled();
+    await expect(approveButtons.nth(1)).toBeDisabled();
+
+    // Approve Zainab via authenticated Host API (E2E server uses mocked LiveKit URL with no live SFU)
+    // -> ONLY Zainab receives private speaker:grant (ENABLE MIC)
+    await hostPage.evaluate(async () => {
+      const roomId = window.location.pathname.split("/").pop()!;
+      const saved = JSON.parse(window.localStorage.getItem(`micrelay:host:${roomId}`) ?? "{}") as {
+        hostToken?: string;
+      };
+      const snapRes = await fetch(`/api/v1/rooms/${roomId}/snapshot`, {
+        headers: { Authorization: `Bearer ${saved.hostToken}` },
+      });
+      const snap = (await snapRes.json()) as {
+        queue: Array<{ id: string; requestType: string; status: string }>;
+      };
+      const firstVoice = snap.queue.find((q) => q.requestType === "VOICE" && q.status === "QUEUED");
+      if (!firstVoice) throw new Error("Expected queued VOICE request");
+      const approveRes = await fetch(`/api/v1/rooms/${roomId}/requests/${firstVoice.id}/approve`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${saved.hostToken}`,
+        },
+        body: JSON.stringify({ idempotencyKey: crypto.randomUUID() }),
+      });
+      if (!approveRes.ok) throw new Error(`Approve failed: ${approveRes.status}`);
+    });
 
     await expect(pageA.getByText(/Host approved your turn/i)).toBeVisible();
     await expect(pageA.getByRole("button", { name: /^ENABLE MIC$/i })).toBeVisible();

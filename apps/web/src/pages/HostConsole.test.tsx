@@ -533,6 +533,8 @@ describe("HostConsole (T1.8)", () => {
       },
     });
     const api = createMockApiClient(activeSnap);
+    const fakeEngine = createFakeEngine();
+    const connectHostAudio = vi.fn().mockResolvedValue({ disconnect: vi.fn().mockResolvedValue(undefined) });
     const connectSocket = vi.fn(
       (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
         cbs.onStatusChange?.("connected");
@@ -550,7 +552,14 @@ describe("HostConsole (T1.8)", () => {
         <Routes>
           <Route
             path="/host/:roomId"
-            element={<HostConsole apiClient={api} connectSocket={connectSocket} />}
+            element={
+              <HostConsole
+                apiClient={api}
+                createEngine={() => fakeEngine.engine}
+                connectHostAudio={connectHostAudio}
+                connectSocket={connectSocket}
+              />
+            }
           />
         </Routes>
       </MemoryRouter>
@@ -558,6 +567,12 @@ describe("HostConsole (T1.8)", () => {
 
     await waitFor(() => {
       expect(screen.getByText("ON AIR")).toBeTruthy();
+    });
+
+    // Start host audio engine so Approve becomes enabled once speaker is cut
+    fireEvent.click(screen.getByRole("button", { name: /Start Audio Engine/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Audio Ready")).toBeTruthy();
     });
 
     const approveBtn = screen.getByRole<HTMLButtonElement>("button", { name: /^Approve$/i });
@@ -624,6 +639,8 @@ describe("HostConsole (T1.8)", () => {
 
   it("handles Approve, Spotlight, Mark Answered, Kick, Lock, End Room and disables Approve in REVOKING", async () => {
     const api = createMockApiClient();
+    const fakeEngine = createFakeEngine();
+    const connectHostAudio = vi.fn().mockResolvedValue({ disconnect: vi.fn().mockResolvedValue(undefined) });
     const connectSocket = vi.fn(
       (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
         cbs.onStatusChange?.("connected");
@@ -641,7 +658,14 @@ describe("HostConsole (T1.8)", () => {
         <Routes>
           <Route
             path="/host/:roomId"
-            element={<HostConsole apiClient={api} connectSocket={connectSocket} />}
+            element={
+              <HostConsole
+                apiClient={api}
+                createEngine={() => fakeEngine.engine}
+                connectHostAudio={connectHostAudio}
+                connectSocket={connectSocket}
+              />
+            }
           />
         </Routes>
       </MemoryRouter>
@@ -649,6 +673,12 @@ describe("HostConsole (T1.8)", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Zainab")).toBeTruthy();
+    });
+
+    // Start Audio Engine before approving voice requests (MR-06)
+    fireEvent.click(screen.getByRole("button", { name: /Start Audio Engine/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Audio Ready")).toBeTruthy();
     });
 
     // Spotlight text question
@@ -727,6 +757,8 @@ describe("HostConsole (T1.8)", () => {
         })
     );
 
+    const fakeEngine = createFakeEngine();
+    const connectHostAudio = vi.fn().mockResolvedValue({ disconnect: vi.fn().mockResolvedValue(undefined) });
     const connectSocket = vi.fn(
       (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
         cbs.onStatusChange?.("connected");
@@ -744,7 +776,14 @@ describe("HostConsole (T1.8)", () => {
         <Routes>
           <Route
             path="/host/:roomId"
-            element={<HostConsole apiClient={api} connectSocket={connectSocket} />}
+            element={
+              <HostConsole
+                apiClient={api}
+                createEngine={() => fakeEngine.engine}
+                connectHostAudio={connectHostAudio}
+                connectSocket={connectSocket}
+              />
+            }
           />
         </Routes>
       </MemoryRouter>
@@ -752,6 +791,12 @@ describe("HostConsole (T1.8)", () => {
 
     await waitFor(() => {
       expect(screen.getAllByRole("button", { name: /^Approve$/i })).toHaveLength(2);
+    });
+
+    // Start Audio Engine before testing rapid Approve clicks (MR-06)
+    fireEvent.click(screen.getByRole("button", { name: /Start Audio Engine/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Audio Ready")).toBeTruthy();
     });
 
     const buttons = screen.getAllByRole<HTMLButtonElement>("button", { name: /^Approve$/i });
@@ -1364,6 +1409,77 @@ describe("HostConsole (T1.8)", () => {
     await waitFor(() => {
       expect(disconnectHost).toHaveBeenCalledTimes(1);
       expect(screen.queryByTestId("host-talkback-ptt")).toBeNull();
+    });
+  });
+
+  it("disables Approve and shows 'Start the audio engine first' until audioStatus is connected (MR-06)", async () => {
+    const api = createMockApiClient();
+    const fakeEngine = createFakeEngine();
+    let capturedHostAudioOpts: ConnectHostReceiveOnlyOptions | null = null;
+
+    const connectSocket = vi.fn(
+      (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
+        cbs.onStatusChange?.("connected");
+        return {
+          requestSnapshot: vi.fn(),
+          emitCut: vi.fn(),
+          emitHostLevel: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      }
+    );
+
+    const connectHostAudio = vi.fn(
+      (opts: ConnectHostReceiveOnlyOptions): Promise<HostRoomConnection> => {
+        capturedHostAudioOpts = opts;
+        return Promise.resolve({ disconnect: vi.fn().mockResolvedValue(undefined) });
+      }
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/host/${ROOM_ID}`]}>
+        <Routes>
+          <Route
+            path="/host/:roomId"
+            element={
+              <HostConsole
+                apiClient={api}
+                createEngine={() => fakeEngine.engine}
+                connectHostAudio={connectHostAudio}
+                connectSocket={connectSocket}
+              />
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Zainab")).toBeTruthy();
+    });
+
+    // Before Start Audio Engine: Approve is disabled and warning copy is shown
+    const approveBtn = screen.getByRole<HTMLButtonElement>("button", { name: /^Approve$/i });
+    expect(approveBtn.disabled).toBe(true);
+    expect(screen.getByText(/Start the audio engine first/i)).toBeTruthy();
+    fireEvent.click(approveBtn);
+    expect(api.approveRequest).not.toHaveBeenCalled();
+
+    // Start Audio Engine -> audioStatus becomes "connected" -> Approve becomes enabled
+    fireEvent.click(screen.getByRole("button", { name: /Start Audio Engine/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Audio Ready")).toBeTruthy();
+      expect(approveBtn.disabled).toBe(false);
+    });
+    expect(screen.queryByText(/Start the audio engine first/i)).toBeNull();
+
+    // If host audio disconnects, Approve is disabled again until reconnected
+    act(() => {
+      capturedHostAudioOpts?.onDisconnected?.();
+    });
+    await waitFor(() => {
+      expect(approveBtn.disabled).toBe(true);
+      expect(screen.getByText(/Start the audio engine first/i)).toBeTruthy();
     });
   });
 });

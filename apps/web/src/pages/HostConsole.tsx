@@ -911,6 +911,7 @@ export function HostConsole({
     const snap = snapshotRef.current;
     if (!session?.hostToken || !roomId) return;
     if (
+      audioStatus !== "connected" ||
       approvingInFlightRef.current ||
       !snap ||
       snap.activeSpeaker !== null ||
@@ -1090,8 +1091,9 @@ export function HostConsole({
   const isRevoking = snapshot?.status === "REVOKING";
   const isEnded = snapshot?.status === "ENDED";
   const activeSpeaker = snapshot?.activeSpeaker ?? null;
+  const audioReady = audioStatus === "connected";
   const approveDisabled =
-    Boolean(activeSpeaker) || isRevoking || isEnded || approvingRequestId !== null;
+    !audioReady || Boolean(activeSpeaker) || isRevoking || isEnded || approvingRequestId !== null;
 
   return (
     <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#FFF8F0] text-[#161A2E]">
@@ -1738,6 +1740,15 @@ export function HostConsole({
               <span className="text-xs font-bold text-[#4A5070]">Ordered by server sequence</span>
             </div>
 
+            {!isEnded && !audioReady && (
+              <div
+                role="status"
+                className="rounded-xl border-2 border-[#161A2E] bg-[#FBE4D2] px-3 py-2 text-xs font-extrabold text-[#161A2E]"
+              >
+                Start the audio engine first
+              </div>
+            )}
+
             {voiceQueue.length === 0 ? (
               <p className="py-6 text-center text-sm font-semibold text-[#4A5070]">
                 No raised hands yet.
@@ -1778,6 +1789,7 @@ export function HostConsole({
                       <button
                         type="button"
                         disabled={approveDisabled || item.status !== "QUEUED"}
+                        title={!audioReady && !isEnded ? "Start the audio engine first" : undefined}
                         onClick={() => void handleApprove(item.id)}
                         className="mr-btn mr-btn-navy mr-btn-sm px-3 py-1.5 text-xs"
                       >

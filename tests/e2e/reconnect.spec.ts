@@ -45,8 +45,32 @@ test("reconnect: attendee reload restores session & queue, and offline/online re
     await expect(attendeePage.getByRole("button", { name: /Join Room/i })).toHaveCount(0);
     await expect(attendeePage.getByTestId("queue-rank")).toHaveText("In Queue — Position #1");
 
-    // 3. Host approves Amina -> Amina sees ENABLE MIC
-    await hostPage.getByRole("button", { name: /^Approve$/i }).click();
+    // 3. Approve is disabled until audio engine connects (MR-06); approve Amina via authenticated Host API
+    // (E2E server uses mocked LiveKit URL with no live SFU) -> Amina sees ENABLE MIC
+    await expect(hostPage.getByRole("button", { name: /^Approve$/i })).toBeDisabled();
+    await hostPage.evaluate(async () => {
+      const roomId = window.location.pathname.split("/").pop()!;
+      const saved = JSON.parse(window.localStorage.getItem(`micrelay:host:${roomId}`) ?? "{}") as {
+        hostToken?: string;
+      };
+      const snapRes = await fetch(`/api/v1/rooms/${roomId}/snapshot`, {
+        headers: { Authorization: `Bearer ${saved.hostToken}` },
+      });
+      const snap = (await snapRes.json()) as {
+        queue: Array<{ id: string; requestType: string; status: string }>;
+      };
+      const firstVoice = snap.queue.find((q) => q.requestType === "VOICE" && q.status === "QUEUED");
+      if (!firstVoice) throw new Error("Expected queued VOICE request");
+      const approveRes = await fetch(`/api/v1/rooms/${roomId}/requests/${firstVoice.id}/approve`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${saved.hostToken}`,
+        },
+        body: JSON.stringify({ idempotencyKey: crypto.randomUUID() }),
+      });
+      if (!approveRes.ok) throw new Error(`Approve failed: ${approveRes.status}`);
+    });
     await expect(attendeePage.getByRole("button", { name: /^ENABLE MIC$/i })).toBeVisible();
 
     // 4. Attendee drops offline; Host mutes Amina and locks the room while Amina is offline
