@@ -1114,11 +1114,13 @@ export function JoinRoom({
 
   if (loadingRoom) {
     return (
-      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#FFF8F0] text-[#161A2E]">
+      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-cream text-ink">
         <BrandBar />
         <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-4 px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))]">
           <section className="mr-card p-6 text-center">
-            <p className="text-sm font-bold text-[#4A5070]">Loading room {normalizedCode}…</p>
+            <p className="font-mono text-sm font-bold text-ink/75">
+              Loading room {normalizedCode}…
+            </p>
           </section>
         </main>
       </div>
@@ -1127,12 +1129,12 @@ export function JoinRoom({
 
   if (!roomInfo) {
     return (
-      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#FFF8F0] text-[#161A2E]">
+      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-cream text-ink">
         <BrandBar linkHome />
         <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-4 px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))]">
           <section className="mr-card-peach flex flex-col gap-2 p-6">
-            <h1 className="mr-display text-3xl text-[#161A2E]">Room Not Found</h1>
-            <p className="text-sm font-semibold text-[#4A5070]">
+            <h1 className="mr-display text-3xl text-ink">Room Not Found</h1>
+            <p className="text-sm font-medium text-ink/80">
               {errorMessage ?? `Could not find room code ${normalizedCode}.`}
             </p>
           </section>
@@ -1144,19 +1146,19 @@ export function JoinRoom({
   // Terminal Room Ended screen (no rejoin, no reconnect)
   if (isEnded) {
     return (
-      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#FFF8F0] text-[#161A2E]">
+      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-cream text-ink">
         <BrandBar>
-          <span data-testid="connection-pill" className="mr-pill mr-pill-navy">
+          <span data-testid="connection-pill" className="mr-pill mr-pill-ink">
             Ended
           </span>
         </BrandBar>
         <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-4 px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))] text-center">
-          <h1 className="mr-display text-3xl text-[#161A2E]" dir="auto">
+          <h1 className="mr-display text-3xl text-ink" dir="auto">
             {snapshot?.title ?? roomInfo.title}
           </h1>
           <section className="mr-card-peach p-6">
-            <h2 className="mr-display text-2xl text-[#161A2E]">This room has ended</h2>
-            <p className="mt-2 text-sm font-semibold text-[#4A5070]">
+            <h2 className="mr-display text-2xl text-ink">This room has ended</h2>
+            <p className="mt-2 text-sm font-medium text-ink/80">
               The host has closed this session. All microphone and room connections have been shut
               down.
             </p>
@@ -1169,16 +1171,16 @@ export function JoinRoom({
   // Step 1 — Join Card (no participant token yet)
   if (!participant) {
     return (
-      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#FFF8F0] text-[#161A2E]">
+      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-cream text-ink">
         <BrandBar>
-          <span className="mr-pill mr-pill-cream font-mono">Room {roomInfo.publicCode}</span>
+          <span className="mr-pill mr-pill-white font-mono">Room {roomInfo.publicCode}</span>
         </BrandBar>
         <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-4 px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))] sm:gap-5 sm:px-5 sm:py-8">
           <header className="flex flex-col gap-1.5">
-            <h1 className="mr-display text-3xl text-[#161A2E] sm:text-4xl" dir="auto">
+            <h1 className="mr-display text-3xl text-ink sm:text-4xl" dir="auto">
               {roomInfo.title}
             </h1>
-            <p className="text-xs font-semibold text-[#4A5070]">
+            <p className="text-xs font-medium text-ink/75 sm:text-sm">
               No account needed. Your microphone stays off until the host approves your turn and you
               allow browser microphone access.
             </p>
@@ -1187,7 +1189,7 @@ export function JoinRoom({
           {noticeMessage && (
             <div
               role="status"
-              className="rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FBE4D2] px-4 py-3 text-sm font-bold text-[#161A2E] shadow-[4px_4px_0_#161A2E]"
+              className="rounded-2xl border-2 border-ink bg-peach px-4 py-3 text-sm font-bold text-ink shadow-[3px_3px_0_#1a1a1a]"
             >
               {noticeMessage}
             </div>
@@ -1196,26 +1198,29 @@ export function JoinRoom({
           {errorMessage && (
             <div
               role="alert"
-              className="rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FF8066] px-4 py-3 text-sm font-bold text-[#161A2E] shadow-[4px_4px_0_#161A2E]"
+              className="rounded-2xl border-2 border-ink bg-coral px-4 py-3 text-sm font-bold text-ink shadow-[3px_3px_0_#1a1a1a]"
             >
               {errorMessage}
             </div>
           )}
 
           {roomInfo.status === "ENDED" ? (
-            <div className="mr-card-peach p-5 text-sm font-bold text-[#161A2E]">
+            <div className="mr-card-peach p-5 text-sm font-bold text-ink">
               This room has ended.
             </div>
           ) : (
-            <form onSubmit={(e) => void handleJoinSubmit(e)} className="mr-card flex flex-col gap-4 p-5">
+            <form onSubmit={(e) => void handleJoinSubmit(e)} className="mr-card flex flex-col gap-4 p-5 sm:p-6">
               {roomInfo.locked && (
-                <div className="rounded-xl border-2 border-[#161A2E] bg-[#FBE4D2] px-3 py-2 text-xs font-bold text-[#161A2E]">
+                <div className="rounded-xl border-2 border-ink bg-peach px-3.5 py-2 text-xs font-bold text-ink">
                   This room is currently locked by the host.
                 </div>
               )}
 
               <div className="flex flex-col gap-1.5">
-                <label htmlFor="attendee-name" className="text-xs font-extrabold text-[#161A2E]">
+                <label
+                  htmlFor="attendee-name"
+                  className="text-xs font-extrabold uppercase tracking-wider text-ink"
+                >
                   Display Name
                 </label>
                 <input
@@ -1233,7 +1238,10 @@ export function JoinRoom({
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <label htmlFor="attendee-seat" className="text-xs font-extrabold text-[#161A2E]">
+                <label
+                  htmlFor="attendee-seat"
+                  className="text-xs font-extrabold uppercase tracking-wider text-ink"
+                >
                   Seat / Row (optional)
                 </label>
                 <input
@@ -1251,7 +1259,7 @@ export function JoinRoom({
               <button
                 type="submit"
                 disabled={joining || roomInfo.locked || displayName.trim().length === 0}
-                className="mr-btn min-h-14 w-full px-5 py-3 text-base"
+                className="mr-btn mr-btn-electric min-h-14 w-full px-5 py-3 text-base"
               >
                 {joining ? "Joining Room…" : "Join Room"}
               </button>
@@ -1269,7 +1277,7 @@ export function JoinRoom({
       : null;
 
   return (
-    <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#FFF8F0] text-[#161A2E]">
+    <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-cream text-ink">
       <BrandBar>
         <span
           data-testid="connection-pill"
@@ -1277,10 +1285,10 @@ export function JoinRoom({
             statePill === "Speaking"
               ? "mr-pill-coral"
               : statePill === "Approved"
-                ? "mr-pill-navy"
+                ? "mr-pill-ink"
                 : statePill === "Connected" || statePill === "Waiting"
-                  ? "mr-pill-cream"
-                  : "mr-pill-blue"
+                  ? "mr-pill-white"
+                  : "mr-pill-sky"
           }`}
         >
           {(statePill === "Connected" || statePill === "Speaking") && (
@@ -1292,13 +1300,13 @@ export function JoinRoom({
 
       <main className="mx-auto flex w-full max-w-md flex-1 flex-col gap-3.5 px-3.5 py-4 pb-[max(2rem,env(safe-area-inset-bottom))] sm:gap-4 sm:px-4 sm:py-5">
         {/* Room & Identity Card */}
-        <header className="flex items-center justify-between gap-3 rounded-[20px] border-[2.5px] border-[#161A2E] bg-white px-4 py-2.5 shadow-[4px_4px_0_#161A2E]">
+        <header className="flex items-center justify-between gap-3 rounded-[20px] border-[2.5px] border-ink bg-white px-4 py-2.5 shadow-[4px_4px_0_#1a1a1a]">
           <div className="min-w-0">
-            <h1 className="mr-display truncate text-xl text-[#161A2E]" dir="auto">
+            <h1 className="mr-display truncate text-xl text-ink" dir="auto">
               {snapshot?.title ?? roomInfo.title}
             </h1>
-            <p className="truncate text-xs font-semibold text-[#4A5070]" dir="auto">
-              Joined as <strong className="text-[#161A2E]">{participant.displayName}</strong>
+            <p className="truncate text-xs font-medium text-ink/75" dir="auto">
+              Joined as <strong className="font-bold text-ink">{participant.displayName}</strong>
             </p>
           </div>
           <span className="mr-pill mr-pill-cream shrink-0 font-mono text-[11px]">
@@ -1309,7 +1317,7 @@ export function JoinRoom({
         {noticeMessage && (
           <div
             role="status"
-            className="rounded-2xl border-[2.5px] border-[#161A2E] bg-[#A9C9E8] px-4 py-3 text-sm font-bold text-[#161A2E] shadow-[4px_4px_0_#161A2E]"
+            className="rounded-2xl border-2 border-ink bg-skyCard px-4 py-3 text-sm font-bold text-ink shadow-[3px_3px_0_#1a1a1a]"
           >
             {noticeMessage}
           </div>
@@ -1318,7 +1326,7 @@ export function JoinRoom({
         {errorMessage && (
           <div
             role="alert"
-            className="rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FF8066] px-4 py-3 text-sm font-bold text-[#161A2E] shadow-[4px_4px_0_#161A2E]"
+            className="rounded-2xl border-2 border-ink bg-coral px-4 py-3 text-sm font-bold text-ink shadow-[3px_3px_0_#1a1a1a]"
           >
             {errorMessage}
           </div>
@@ -1329,7 +1337,7 @@ export function JoinRoom({
           <div
             data-testid="host-speaking-indicator"
             role="status"
-            className="flex items-center justify-between gap-2 rounded-2xl border-[2.5px] border-[#161A2E] bg-[#6FA8FF] px-4 py-2.5 text-sm font-extrabold text-[#161A2E] shadow-[4px_4px_0_#161A2E]"
+            className="flex items-center justify-between gap-2 rounded-2xl border-2 border-ink bg-electricBlue px-4 py-2.5 text-sm font-extrabold text-ink shadow-[3px_3px_0_#1a1a1a]"
           >
             <span className="inline-flex items-center gap-2">
               <i className="mr-dot" aria-hidden="true" />
@@ -1339,7 +1347,7 @@ export function JoinRoom({
         )}
 
         {!isEnded && audioPlaybackBlocked && (
-          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FBE4D2] px-3.5 py-2.5 text-xs font-bold text-[#161A2E] shadow-[4px_4px_0_#161A2E]">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border-2 border-ink bg-peach px-3.5 py-2.5 text-xs font-bold text-ink shadow-[3px_3px_0_#1a1a1a]">
             <span>Browser blocked audio autoplay for host reply.</span>
             <button
               type="button"
@@ -1355,8 +1363,8 @@ export function JoinRoom({
         {/* Room Ended State */}
         {isEnded ? (
           <section className="mr-card-peach p-6 text-center">
-            <h2 className="mr-display text-2xl text-[#161A2E]">Room Ended</h2>
-            <p className="mt-1 text-sm font-semibold text-[#4A5070]">
+            <h2 className="mr-display text-2xl text-ink">Room Ended</h2>
+            <p className="mt-1 text-sm font-medium text-ink/80">
               This session has ended. Thank you for participating.
             </p>
           </section>
@@ -1364,13 +1372,13 @@ export function JoinRoom({
           /* Stranded-Turn Recovery Card after page reload while activeSpeaker */
           <section className="mr-card-peach flex flex-col gap-4 p-5">
             <div>
-              <span className="mr-pill mr-pill-coral text-[11px] uppercase">
+              <span className="mr-pill mr-pill-coral font-mono text-[11px] uppercase">
                 Page Reloaded Mid-Turn
               </span>
-              <h2 className="mr-display mt-2 text-2xl text-[#161A2E]">
+              <h2 className="mr-display mt-2 text-2xl text-ink">
                 Your microphone connection was cleared on reload
               </h2>
-              <p className="mt-1 text-sm font-semibold text-[#161A2E]/85">
+              <p className="mt-1 text-sm font-medium text-ink/85">
                 For security, browser microphone tokens are not saved across refreshes. Tap{" "}
                 <strong>Finish</strong> to release the floor cleanly, or ask the host to re-approve
                 your turn.
@@ -1380,7 +1388,7 @@ export function JoinRoom({
               type="button"
               disabled={finishing}
               onClick={() => void handleFinishSpeaking()}
-              className="mr-btn mr-btn-navy min-h-14 w-full px-5 py-3 text-base"
+              className="mr-btn mr-btn-ink min-h-14 w-full px-5 py-3 text-base"
             >
               {finishing ? "Finishing Turn…" : "Finish Turn"}
             </button>
@@ -1389,19 +1397,19 @@ export function JoinRoom({
           /* Step 3a — Approved: Enable Mic Gesture */
           <section className="mr-card-peach flex flex-col gap-3.5 p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="mr-pill mr-pill-navy text-xs uppercase">
+              <span className="mr-pill mr-pill-ink font-mono text-xs uppercase">
                 Host approved your turn
               </span>
-              <span className="mr-pill mr-pill-cream font-mono text-xs">
+              <span className="mr-pill mr-pill-white font-mono text-xs">
                 {formatCountdown(activeGrant?.armDeadlineAt ?? null, nowMs)}
               </span>
             </div>
 
             <div>
-              <h2 className="mr-display text-2xl text-[#161A2E] sm:text-3xl">
+              <h2 className="mr-display text-2xl text-ink sm:text-3xl">
                 Allow browser microphone access
               </h2>
-              <p className="mt-1.5 text-xs font-semibold text-[#161A2E]/80 sm:text-sm">
+              <p className="mt-1.5 text-xs font-medium text-ink/80 sm:text-sm">
                 Tap <strong>ENABLE MIC</strong> below to connect muted. You will only transmit audio
                 while holding the talk button.
               </p>
@@ -1411,7 +1419,7 @@ export function JoinRoom({
               type="button"
               disabled={turnPhase === "ARMING"}
               onClick={() => void handleEnableMic()}
-              className="mr-btn mr-btn-navy min-h-14 w-full px-5 py-3.5 text-base tracking-wide sm:min-h-16 sm:px-6 sm:py-4 sm:text-lg"
+              className="mr-btn mr-btn-ink min-h-14 w-full px-5 py-3.5 text-base tracking-wide sm:min-h-16 sm:px-6 sm:py-4 sm:text-lg"
             >
               {turnPhase === "ARMING" ? "CONNECTING MIC…" : "ENABLE MIC"}
             </button>
@@ -1428,19 +1436,19 @@ export function JoinRoom({
         ) : turnPhase === "ARMED" ? (
           /* Step 3b — Armed: Hold-to-Talk (PTT) */
           <section
-            className={`${isTransmitting ? "mr-card-coral" : "mr-card-navy"} flex flex-col gap-4 p-5`}
+            className={`${isTransmitting ? "mr-card-coral" : "mr-card-ink"} flex flex-col gap-4 p-5`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span
-                className={`mr-pill text-xs uppercase ${
-                  isTransmitting ? "mr-pill-navy" : "mr-pill-cream"
+                className={`mr-pill font-mono text-xs uppercase ${
+                  isTransmitting ? "mr-pill-ink" : "mr-pill-cream"
                 }`}
               >
-                {isTransmitting && <i className="mr-dot !bg-[#FF8066]" aria-hidden="true" />}
+                {isTransmitting && <i className="mr-dot !bg-coral" aria-hidden="true" />}
                 {isTransmitting ? "ON AIR — SPEAKING" : "You Have the Mic!"}
               </span>
               <span
-                className="mr-pill mr-pill-cream font-mono text-xs"
+                className="mr-pill mr-pill-white font-mono text-xs"
                 data-testid="turn-countdown"
               >
                 {snapshot?.activeSpeaker?.slotDeadlineAt
@@ -1454,14 +1462,14 @@ export function JoinRoom({
             <div className="text-center">
               <p
                 className={`text-sm font-extrabold ${
-                  isTransmitting ? "text-[#161A2E]" : "text-[#FFF8F0]"
+                  isTransmitting ? "text-ink" : "text-cream"
                 }`}
               >
                 {isTransmitting ? "Live — speak clearly now" : "Mic ready — hold to talk"}
               </p>
               <p
-                className={`mt-0.5 text-xs font-semibold ${
-                  isTransmitting ? "text-[#161A2E]/80" : "text-[#A9C9E8]"
+                className={`mt-0.5 text-xs font-medium ${
+                  isTransmitting ? "text-ink/80" : "text-skyCard"
                 }`}
               >
                 Hold phone ~3 inches from your mouth. Keep away from speakers.
@@ -1477,7 +1485,7 @@ export function JoinRoom({
             {diagEnabled && (
               <div
                 data-testid="attendee-ice-pill"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-[#161A2E] bg-[#FFF8F0] px-3 py-2 font-mono text-[11px] font-bold text-[#161A2E]"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-ink bg-cream px-3 py-2 font-mono text-[11px] font-bold text-ink"
               >
                 <span>
                   ICE: {iceDiag ? iceDiag.localCandidateType : "probing…"}
@@ -1488,7 +1496,7 @@ export function JoinRoom({
                     : ""}
                 </span>
                 {forceRelay && (
-                  <span className="mr-pill mr-pill-blue px-2 py-0 text-[10px] uppercase">
+                  <span className="mr-pill mr-pill-sky !px-2 !py-0 !text-[10px] uppercase">
                     TURN/TLS Relay Only
                   </span>
                 )}
@@ -1508,9 +1516,9 @@ export function JoinRoom({
           /* Step 2 — Waiting Room (Control Plane Only) */
           <>
             {otherActiveSpeaker && (
-              <section className="flex items-center justify-between gap-3 rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FF8066] px-4 py-2.5 text-sm text-[#161A2E] shadow-[4px_4px_0_#161A2E]">
-                <span className="mr-pill mr-pill-navy text-[11px] uppercase">
-                  <i className="mr-dot !bg-[#FF8066]" aria-hidden="true" />
+              <section className="flex items-center justify-between gap-3 rounded-2xl border-2 border-ink bg-coral px-4 py-2.5 text-sm text-ink shadow-[3px_3px_0_#1a1a1a]">
+                <span className="mr-pill mr-pill-ink font-mono text-[11px] uppercase">
+                  <i className="mr-dot !bg-coral" aria-hidden="true" />
                   ON AIR
                 </span>
                 <span className="min-w-0 flex-1 truncate font-extrabold" dir="auto">
@@ -1522,15 +1530,17 @@ export function JoinRoom({
 
             {/* Primary Voice Queue Action */}
             {myVoiceRequest ? (
-              <section className="mr-card-blue flex flex-col items-center gap-3 p-6 text-center">
-                <span className="mr-pill mr-pill-cream text-xs uppercase">Hand Raised</span>
+              <section className="mr-card-sky flex flex-col items-center gap-3 p-6 text-center">
+                <span className="mr-pill mr-pill-white font-mono text-xs uppercase">
+                  Hand Raised
+                </span>
                 <div className="mr-queue-num" aria-hidden="true">
                   #{myVoiceRank > 0 ? myVoiceRank : "…"}
                 </div>
-                <div className="text-lg font-extrabold text-[#161A2E]" data-testid="queue-rank">
+                <div className="text-lg font-extrabold text-ink" data-testid="queue-rank">
                   {myVoiceRank > 0 ? `In Queue — Position #${myVoiceRank}` : "In Queue"}
                 </div>
-                <p className="text-xs font-semibold text-[#161A2E]/80">
+                <p className="text-xs font-medium text-ink/80">
                   Keep this tab open while waiting in the queue.
                 </p>
                 <button
@@ -1548,16 +1558,19 @@ export function JoinRoom({
                   type="button"
                   disabled={submittingVoice || Boolean(snapshot?.locked)}
                   onClick={() => void handleRaiseHand()}
-                  className="mr-big-circle flex flex-col items-center justify-center gap-1 px-4 text-center"
+                  className="mr-big-circle flex flex-col items-center justify-center gap-1.5 px-4 text-center"
                 >
-                  <span className="mr-bob-icon pointer-events-none text-3xl leading-none" aria-hidden="true">
+                  <span
+                    className="mr-bob-icon pointer-events-none text-3xl leading-none"
+                    aria-hidden="true"
+                  >
                     ✋
                   </span>
                   <span className="text-xl leading-tight tracking-wide">
                     {submittingVoice ? "Raising Hand…" : "Raise Hand to Speak"}
                   </span>
                 </button>
-                <p className="text-xs font-bold text-[#4A5070]">
+                <p className="text-xs font-semibold text-ink/75">
                   {snapshot?.locked
                     ? "Room is currently locked by the host."
                     : "Keep this tab open while waiting in the queue."}
@@ -1568,10 +1581,8 @@ export function JoinRoom({
             {/* Opt-In Remote Host Audio (Hybrid / Remote Mode — OFF by default in auditoriums) */}
             <section className="mr-card flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
               <div className="min-w-0 flex-1">
-                <div className="text-xs font-extrabold text-[#161A2E]">
-                  Remote Host Audio (Hybrid)
-                </div>
-                <p className="text-[11px] font-semibold text-[#4A5070]">
+                <div className="text-xs font-extrabold text-ink">Remote Host Audio (Hybrid)</div>
+                <p className="text-[11px] font-medium text-ink/75">
                   {remoteListenEnabled
                     ? "Connected — you will hear the host when they reply."
                     : "Off by default for in-person PA rooms."}
@@ -1583,7 +1594,7 @@ export function JoinRoom({
                 disabled={remoteListenConnecting}
                 onClick={() => void handleToggleRemoteListen()}
                 className={`mr-btn mr-btn-sm min-h-11 w-full shrink-0 px-3.5 py-2 text-xs sm:w-auto ${
-                  remoteListenEnabled ? "" : "mr-btn-cream"
+                  remoteListenEnabled ? "mr-btn-electric" : "mr-btn-cream"
                 }`}
               >
                 {remoteListenConnecting
@@ -1596,7 +1607,7 @@ export function JoinRoom({
 
             {/* Secondary Panel — Ask a Text Question */}
             <section className="mr-card flex flex-col gap-3 p-5">
-              <h2 className="mr-display text-2xl text-[#161A2E]">Ask a Text Question</h2>
+              <h2 className="mr-display text-2xl text-ink">Ask a Text Question</h2>
               <form onSubmit={(e) => void handleSubmitText(e)} className="flex flex-col gap-3">
                 <textarea
                   aria-label="Ask a Text Question"
@@ -1609,7 +1620,7 @@ export function JoinRoom({
                   className="mr-input text-sm"
                 />
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs font-bold text-[#4A5070]">
+                  <span className="font-mono text-xs font-bold text-ink/65">
                     {textQuestion.length}/{LIMITS.textQuestionMax}
                   </span>
                   <button
@@ -1619,7 +1630,7 @@ export function JoinRoom({
                       textQuestion.trim().length === 0 ||
                       Boolean(snapshot?.locked)
                     }
-                    className="mr-btn mr-btn-navy min-h-12 px-5 py-2.5 text-sm"
+                    className="mr-btn mr-btn-ink min-h-12 px-5 py-2.5 text-sm"
                   >
                     {submittingText ? "Sending…" : "Send Question"}
                   </button>
@@ -1627,13 +1638,13 @@ export function JoinRoom({
               </form>
 
               {myTextRequests.length > 0 && (
-                <ul className="mt-1 flex flex-col border-t-2 border-dashed border-[#E6CDB8] pt-2">
+                <ul className="mt-1 flex flex-col border-t-2 border-dashed border-divider pt-2">
                   {myTextRequests.map((q) => (
                     <li
                       key={q.id}
                       className="mr-queue-row flex items-start justify-between gap-2 py-2.5 text-xs"
                     >
-                      <p className="whitespace-pre-wrap font-semibold text-[#161A2E]" dir="auto">
+                      <p className="whitespace-pre-wrap font-semibold text-ink" dir="auto">
                         {q.textBody}
                       </p>
                       <button
@@ -1658,15 +1669,15 @@ export function JoinRoom({
             role="dialog"
             aria-modal="true"
             aria-label="Microphone Permission Needed"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-[#161A2E]/75 p-5"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink/75 p-5"
           >
             <div className="mr-card-peach flex w-full max-w-sm flex-col gap-4 p-5">
-              <h2 className="mr-display text-2xl text-[#161A2E]">Microphone Access Blocked</h2>
-              <p className="text-sm font-semibold text-[#161A2E]/85">
+              <h2 className="mr-display text-2xl text-ink">Microphone Access Blocked</h2>
+              <p className="text-sm font-medium text-ink/85">
                 Your browser blocked microphone permission. The host approved your turn, but your
                 browser also needs permission to use your mic:
               </p>
-              <ul className="list-disc space-y-1.5 pl-5 text-xs font-semibold text-[#161A2E]/85">
+              <ul className="list-disc space-y-1.5 pl-5 text-xs font-semibold text-ink/85">
                 <li>
                   <strong>iPhone (Safari):</strong> Tap the <strong>AA</strong> or lock icon in the
                   address bar → <strong>Website Settings</strong> → <strong>Microphone</strong> →{" "}
@@ -1681,7 +1692,7 @@ export function JoinRoom({
                 <button
                   type="button"
                   onClick={() => void handleEnableMic()}
-                  className="mr-btn mr-btn-navy min-h-12 w-full px-4 py-2.5 text-sm"
+                  className="mr-btn mr-btn-ink min-h-12 w-full px-4 py-2.5 text-sm"
                 >
                   Try Enable Mic Again
                 </button>

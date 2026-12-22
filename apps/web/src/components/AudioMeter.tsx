@@ -18,16 +18,16 @@ export function AudioMeter({
   const percent = Math.round(effectiveRms * 100);
   const isClipping = !muted && reading.peakDbfs > -1;
   const barColor = isClipping
-    ? "bg-[#FF8066]"
+    ? "bg-coral"
     : percent > 75
-      ? "bg-[#1E2A5E]"
-      : "bg-[#6FA8FF]";
+      ? "bg-ink"
+      : "bg-electricBlue";
 
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#4A5070]">
-        <span className="uppercase tracking-wider">{label}</span>
-        <span className="flex items-center gap-2 font-mono text-[#161A2E]">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-ink/75">
+        <span className="font-mono uppercase tracking-wider">{label}</span>
+        <span className="flex items-center gap-2 font-mono text-ink">
           {isClipping && (
             <span className="mr-pill mr-pill-coral !px-2 !py-0.5 !text-[10px]">CLIP</span>
           )}

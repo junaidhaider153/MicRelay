@@ -1058,20 +1058,25 @@ export function HostConsole({
 
   if (!session?.hostToken) {
     return (
-      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#FFF8F0] text-[#161A2E]">
+      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-cream text-ink">
         <BrandBar linkHome />
         <main className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center gap-4 px-4 py-8 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-12">
           <section className="mr-card flex flex-col gap-3 p-6">
-            <h1 className="mr-display text-3xl text-[#161A2E]">Host Session Required</h1>
-            <p className="text-sm font-semibold text-[#4A5070]">
+            <h1 className="mr-display text-3xl text-ink">Host Session Required</h1>
+            <p className="text-sm font-medium text-ink/80">
               No host credentials were found in this browser for room{" "}
-              <span className="font-mono font-bold text-[#161A2E]">{roomId}</span>. Open your saved
-              Host Recovery Link (
-              <code className="rounded bg-[#FBE4D2] px-1.5 py-0.5 text-[#1E2A5E]">
+              <span className="font-mono font-bold text-ink">{roomId}</span>. Open your saved Host
+              Recovery Link (
+              <code className="rounded border border-ink/30 bg-peach px-1.5 py-0.5 font-mono text-xs font-bold text-ink">
                 /host/{roomId}#ht=...
               </code>
               ) or create a new room.
             </p>
+            <div className="pt-1">
+              <Link to="/" className="mr-btn mr-btn-electric mr-btn-sm px-4 py-2 text-xs no-underline">
+                Back to Home
+              </Link>
+            </div>
           </section>
         </main>
       </div>
@@ -1096,16 +1101,16 @@ export function HostConsole({
     !audioReady || Boolean(activeSpeaker) || isRevoking || isEnded || approvingRequestId !== null;
 
   return (
-    <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#FFF8F0] text-[#161A2E]">
+    <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-cream text-ink">
       <BrandBar>
         <div className="flex flex-wrap items-center gap-2">
           <span
             data-testid="socket-status"
             className={`mr-pill ${
               isEnded
-                ? "mr-pill-navy"
+                ? "mr-pill-ink"
                 : socketStatus === "connected"
-                  ? "mr-pill-cream"
+                  ? "mr-pill-white"
                   : "mr-pill-coral"
             }`}
           >
@@ -1125,26 +1130,24 @@ export function HostConsole({
           {snapshot?.locked && !isEnded && (
             <span className="mr-pill mr-pill-coral">Locked</span>
           )}
-          <span data-testid="attendee-count" className="mr-pill mr-pill-cream">
+          <span data-testid="attendee-count" className="mr-pill mr-pill-cream font-mono">
             {snapshot?.participantCount ?? 0} attendees online
           </span>
         </div>
       </BrandBar>
 
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-3 py-4 pb-[max(2rem,env(safe-area-inset-bottom))] sm:gap-5 sm:px-5 sm:py-6">
+      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-3 py-4 pb-[max(2rem,env(safe-area-inset-bottom))] sm:gap-5 sm:px-6 sm:py-6">
         {/* Room Header & Quick Actions */}
         <header className="mr-card flex flex-wrap items-center justify-between gap-4 p-4 sm:p-5">
-          <div className="flex min-w-0 flex-col gap-1">
-            <h1 className="mr-display break-words text-2xl text-[#161A2E] sm:text-3xl" dir="auto">
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <h1 className="mr-display break-words text-2xl text-ink sm:text-3xl" dir="auto">
               {snapshot?.title ?? "Loading room…"}
             </h1>
-            <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[#4A5070]">
-              <span>
-                Code:{" "}
-                <strong className="rounded-lg border-2 border-[#161A2E] bg-[#FFF8F0] px-2 py-0.5 font-mono text-sm tracking-widest text-[#161A2E]">
-                  {snapshot?.publicCode ?? "------"}
-                </strong>
-              </span>
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-ink/75">
+              <span className="uppercase tracking-wider">Code</span>
+              <strong className="rounded-lg border-2 border-ink bg-cream px-2.5 py-0.5 font-mono text-sm tracking-widest text-ink">
+                {snapshot?.publicCode ?? "------"}
+              </strong>
             </div>
           </div>
 
@@ -1161,7 +1164,7 @@ export function HostConsole({
                 <button
                   type="button"
                   onClick={() => setShowQrModal((v) => !v)}
-                  className="mr-btn mr-btn-cream mr-btn-sm px-3 py-1.5 text-xs"
+                  className="mr-btn mr-btn-peach mr-btn-sm px-3 py-1.5 text-xs"
                 >
                   {showQrModal ? "Hide QR" : "Show QR"}
                 </button>
@@ -1174,7 +1177,7 @@ export function HostConsole({
                   href={projectorUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="mr-btn mr-btn-blue mr-btn-sm px-3 py-1.5 text-xs no-underline"
+                  className="mr-btn mr-btn-sky mr-btn-sm px-3 py-1.5 text-xs no-underline"
                 >
                   Open Projector View
                 </a>
@@ -1219,7 +1222,7 @@ export function HostConsole({
             )}
 
             {isEnded && (
-              <Link to="/" className="mr-btn mr-btn-sm px-4 py-1.5 text-xs no-underline">
+              <Link to="/" className="mr-btn mr-btn-electric mr-btn-sm px-4 py-1.5 text-xs no-underline">
                 Create New Room
               </Link>
             )}
@@ -1232,13 +1235,13 @@ export function HostConsole({
             className="mr-card-peach flex flex-wrap items-center justify-between gap-4 p-5"
           >
             <div>
-              <h2 className="mr-display text-2xl text-[#161A2E]">Room Ended</h2>
-              <p className="mt-1 text-sm font-semibold text-[#161A2E]/80">
+              <h2 className="mr-display text-2xl text-ink">Room Ended</h2>
+              <p className="mt-1 text-sm font-medium text-ink/80">
                 All attendees have been disconnected and audio connections are closed. This room
                 cannot be reopened.
               </p>
             </div>
-            <Link to="/" className="mr-btn px-5 py-2.5 text-sm no-underline">
+            <Link to="/" className="mr-btn mr-btn-electric px-5 py-2.5 text-sm no-underline">
               Create New Room
             </Link>
           </section>
@@ -1246,17 +1249,17 @@ export function HostConsole({
 
         {!isEnded && showQrModal && inviteUrl && (
           <section className="mr-card-peach flex flex-wrap items-center gap-6 p-5">
-            <div className="rounded-2xl border-[2.5px] border-[#161A2E] bg-white p-3 shadow-[4px_4px_0_#161A2E]">
-              <QRCodeSVG value={inviteUrl} size={160} />
+            <div className="rounded-2xl border-[2.5px] border-ink bg-white p-4 shadow-[4px_4px_0_#1a1a1a]">
+              <QRCodeSVG value={inviteUrl} size={168} bgColor="#FFFFFF" fgColor="#1a1a1a" />
             </div>
-            <div className="flex min-w-0 flex-1 flex-col gap-1 text-sm">
-              <div className="text-xs font-extrabold uppercase tracking-wider text-[#4A5070]">
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5 text-sm">
+              <div className="font-mono text-xs font-bold uppercase tracking-wider text-ink/75">
                 Attendee Join QR
               </div>
-              <div className="mr-display text-4xl tracking-wider text-[#161A2E]">
+              <div className="mr-display text-4xl tracking-wider text-ink">
                 {snapshot?.publicCode}
               </div>
-              <p className="max-w-md break-all font-mono text-xs font-semibold text-[#4A5070]">
+              <p className="max-w-md break-all font-mono text-xs font-semibold text-ink/75">
                 {inviteUrl}
               </p>
             </div>
@@ -1268,11 +1271,11 @@ export function HostConsole({
             role="dialog"
             aria-modal="true"
             aria-label="Confirm End Room"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-[#161A2E]/75 p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink/75 p-4"
           >
-            <div className="mr-card flex w-full max-w-md flex-col gap-4 p-6">
-              <h2 className="mr-display text-2xl text-[#161A2E]">End Room Permanently?</h2>
-              <p className="text-sm font-semibold text-[#4A5070]">
+            <div className="mr-card flex w-full max-w-md flex-col gap-4 !bg-cream p-6">
+              <h2 className="mr-display text-2xl text-ink">End Room Permanently?</h2>
+              <p className="text-sm font-medium text-ink/80">
                 All attendees will be immediately disconnected, any active speaker will be muted, and
                 this room cannot be reopened.
               </p>
@@ -1301,7 +1304,7 @@ export function HostConsole({
         {toastMessage && (
           <div
             role="status"
-            className="rounded-2xl border-[2.5px] border-[#161A2E] bg-[#A9C9E8] px-4 py-2.5 text-xs font-extrabold text-[#161A2E] shadow-[4px_4px_0_#161A2E]"
+            className="rounded-2xl border-2 border-ink bg-skyCard px-4 py-2.5 text-xs font-bold text-ink shadow-[3px_3px_0_#1a1a1a]"
           >
             {toastMessage}
           </div>
@@ -1310,7 +1313,7 @@ export function HostConsole({
         {errorMessage && (
           <div
             role="alert"
-            className="rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FF8066] px-4 py-2.5 text-sm font-bold text-[#161A2E] shadow-[4px_4px_0_#161A2E]"
+            className="rounded-2xl border-2 border-ink bg-coral px-4 py-2.5 text-sm font-bold text-ink shadow-[3px_3px_0_#1a1a1a]"
           >
             {errorMessage}
           </div>
@@ -1331,7 +1334,7 @@ export function HostConsole({
                     {audioConnecting ? "Reconnecting Audio…" : "Audio Disconnected — Reconnect"}
                   </button>
                 ) : audioStatus === "connected" ? (
-                  <span className="mr-pill mr-pill-blue px-3.5 py-2 text-sm">
+                  <span className="mr-pill mr-pill-sky px-3.5 py-2 text-sm">
                     <i className="mr-dot" aria-hidden="true" />
                     Audio Ready
                   </span>
@@ -1340,7 +1343,7 @@ export function HostConsole({
                     type="button"
                     disabled={audioConnecting}
                     onClick={() => void handleStartOrReconnectAudio()}
-                    className="mr-btn px-4 py-2 text-sm"
+                    className="mr-btn mr-btn-electric px-4 py-2 text-sm"
                   >
                     {audioConnecting ? "Starting Audio…" : "Start Audio Engine"}
                   </button>
@@ -1360,7 +1363,7 @@ export function HostConsole({
                   disabled={!audioStarted}
                   onClick={handleToggleMute}
                   className={`mr-btn mr-btn-sm px-3.5 py-2 text-xs ${
-                    muted ? "mr-btn-navy" : "mr-btn-coral"
+                    muted ? "mr-btn-ink" : "mr-btn-coral"
                   }`}
                 >
                   {muted ? "Unmute Host Output" : "Host Panic Mute"}
@@ -1372,7 +1375,7 @@ export function HostConsole({
                   disabled={!audioStarted || audioStatus !== "connected" || talkbackEnabling}
                   onClick={() => void handleToggleTalkback()}
                   className={`mr-btn mr-btn-sm px-3.5 py-2 text-xs ${
-                    talkbackEnabled ? "" : "mr-btn-cream"
+                    talkbackEnabled ? "mr-btn-electric" : "mr-btn-cream"
                   }`}
                 >
                   {talkbackEnabling
@@ -1385,8 +1388,8 @@ export function HostConsole({
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5 text-xs font-bold text-[#161A2E] sm:gap-3">
-                <label htmlFor="console-master-gain">
+              <div className="flex flex-wrap items-center gap-2.5 text-xs font-bold text-ink sm:gap-3">
+                <label htmlFor="console-master-gain" className="font-mono">
                   Master Gain ({Math.round(masterGain * 100)}%)
                 </label>
                 <input
@@ -1397,7 +1400,7 @@ export function HostConsole({
                   step={0.05}
                   value={masterGain}
                   onChange={(e) => handleGainChange(Number(e.target.value))}
-                  className="w-28 accent-[#1E2A5E] sm:w-32"
+                  className="w-28 accent-ink sm:w-32"
                 />
                 <button
                   type="button"
@@ -1405,7 +1408,7 @@ export function HostConsole({
                   aria-controls="host-dsp-drawer"
                   onClick={() => setDspDrawerOpen((open) => !open)}
                   className={`mr-btn mr-btn-sm px-3 py-1.5 text-[11px] ${
-                    dspConfig.dspEnabled ? "mr-btn-navy" : "mr-btn-cream"
+                    dspConfig.dspEnabled ? "mr-btn-ink" : "mr-btn-cream"
                   }`}
                 >
                   {dspConfig.dspEnabled ? "DSP: Active" : "DSP: Bypass"} {dspDrawerOpen ? "▴" : "▾"}
@@ -1417,7 +1420,7 @@ export function HostConsole({
                   aria-controls="host-telemetry-drawer"
                   onClick={() => setTelemetryOpen((open) => !open)}
                   className={`mr-btn mr-btn-sm px-3 py-1.5 text-[11px] ${
-                    telemetryOpen ? "mr-btn-blue" : "mr-btn-cream"
+                    telemetryOpen ? "mr-btn-sky" : "mr-btn-cream"
                   }`}
                 >
                   Telemetry {telemetryOpen ? "▴" : "▾"}
@@ -1431,13 +1434,13 @@ export function HostConsole({
             {talkbackEnabled && (
               <div
                 data-testid="host-talkback-panel"
-                className="flex flex-col gap-2.5 rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FBE4D2] p-3.5"
+                className="flex flex-col gap-2.5 rounded-2xl border-2 border-ink bg-peach p-3.5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-extrabold text-[#161A2E]">
+                  <span className="font-extrabold text-ink">
                     Host Talkback (Hybrid / Remote Reply)
                   </span>
-                  <span className="text-[11px] font-semibold text-[#4A5070]">
+                  <span className="text-[11px] font-semibold text-ink/75">
                     {talkbackTransmitting
                       ? "Local playback muted while replying to prevent echo"
                       : "Mic armed & muted — hold button to reply"}
@@ -1462,13 +1465,13 @@ export function HostConsole({
               <div
                 id="host-telemetry-drawer"
                 aria-label="WebRTC Diagnostics"
-                className="flex flex-col gap-3 rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FFF8F0] p-4 text-xs"
+                className="flex flex-col gap-3 rounded-2xl border-2 border-ink bg-cream p-4 text-xs"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-extrabold text-[#161A2E]">WebRTC Audio Diagnostics</span>
-                  <span className="mr-pill mr-pill-cream text-[11px]">
+                  <span className="font-extrabold text-ink">WebRTC Audio Diagnostics</span>
+                  <span className="mr-pill mr-pill-white font-mono text-[11px]">
                     Wake Lock:{" "}
-                    <strong className="text-[#1E2A5E]">
+                    <strong>
                       {wakeLockStatus === "active"
                         ? "Active"
                         : wakeLockStatus === "unsupported"
@@ -1479,45 +1482,45 @@ export function HostConsole({
                 </div>
 
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <div className="rounded-xl border-2 border-[#161A2E] bg-white p-2.5">
-                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#4A5070]">
+                  <div className="rounded-xl border-2 border-ink bg-white p-2.5">
+                    <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink/65">
                       ICE Candidate
                     </div>
-                    <div className="mt-1 font-mono text-sm font-bold text-[#161A2E]">
+                    <div className="mt-1 font-mono text-sm font-bold text-ink">
                       {telemetry.localCandidateType}
                       {telemetry.protocol ? ` (${telemetry.protocol.toUpperCase()})` : ""}
                     </div>
                   </div>
 
-                  <div className="rounded-xl border-2 border-[#161A2E] bg-white p-2.5">
-                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#4A5070]">
+                  <div className="rounded-xl border-2 border-ink bg-white p-2.5">
+                    <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink/65">
                       ICE RTT (Transport)
                     </div>
-                    <div className="mt-1 font-mono text-sm font-bold text-[#161A2E]">
+                    <div className="mt-1 font-mono text-sm font-bold text-ink">
                       {telemetry.iceRttMs !== null ? `${telemetry.iceRttMs} ms` : "—"}
                     </div>
                   </div>
 
-                  <div className="rounded-xl border-2 border-[#161A2E] bg-white p-2.5">
-                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#4A5070]">
+                  <div className="rounded-xl border-2 border-ink bg-white p-2.5">
+                    <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink/65">
                       Jitter
                     </div>
-                    <div className="mt-1 font-mono text-sm font-bold text-[#161A2E]">
+                    <div className="mt-1 font-mono text-sm font-bold text-ink">
                       {telemetry.jitterMs !== null ? `${telemetry.jitterMs} ms` : "—"}
                     </div>
                   </div>
 
-                  <div className="rounded-xl border-2 border-[#161A2E] bg-white p-2.5">
-                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#4A5070]">
+                  <div className="rounded-xl border-2 border-ink bg-white p-2.5">
+                    <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink/65">
                       Packet Loss
                     </div>
-                    <div className="mt-1 font-mono text-sm font-bold text-[#161A2E]">
+                    <div className="mt-1 font-mono text-sm font-bold text-ink">
                       {telemetry.packetLossPct !== null ? `${telemetry.packetLossPct}%` : "—"}
                     </div>
                   </div>
                 </div>
 
-                <p className="text-[11px] font-semibold text-[#4A5070]">
+                <p className="text-[11px] font-medium text-ink/75">
                   ICE RTT measures WebRTC transport round-trip only — it is not end-to-end
                   phone-to-PA acoustic latency. Stats populate when a remote speaker track is live.
                 </p>
@@ -1528,14 +1531,14 @@ export function HostConsole({
             {dspDrawerOpen && (
               <div
                 id="host-dsp-drawer"
-                className="flex flex-col gap-3 rounded-2xl border-[2.5px] border-[#161A2E] bg-[#FFF8F0] p-4 text-xs"
+                className="flex flex-col gap-3 rounded-2xl border-2 border-ink bg-cream p-4 text-xs"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-col gap-0.5">
-                    <span className="font-extrabold text-[#161A2E]">
+                    <span className="font-extrabold text-ink">
                       Experimental Web Audio DSP &amp; Output Routing
                     </span>
-                    <span className="text-[11px] font-semibold text-[#4A5070]">
+                    <span className="text-[11px] font-medium text-ink/75">
                       Experimental smoothing only — NOT a brick-wall hardware limiter and does not
                       guarantee feedback immunity. Keep a physical mixer mute reachable.
                     </span>
@@ -1546,23 +1549,23 @@ export function HostConsole({
                     aria-checked={!dspConfig.dspEnabled}
                     onClick={() => handleUpdateDsp({ dspEnabled: !dspConfig.dspEnabled })}
                     className={`mr-btn mr-btn-sm px-3 py-1.5 text-xs ${
-                      !dspConfig.dspEnabled ? "mr-btn-cream" : "mr-btn-navy"
+                      !dspConfig.dspEnabled ? "mr-btn-cream" : "mr-btn-ink"
                     }`}
                   >
                     {dspConfig.dspEnabled ? "Bypass DSP (Turn Off)" : "Bypass ON — Enable DSP"}
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 border-t-2 border-dashed border-[#E6CDB8] pt-3 md:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3 border-t-2 border-dashed border-divider pt-3 md:grid-cols-3">
                   {/* 120 Hz High-Pass Filter */}
-                  <div className="flex flex-col gap-2 rounded-xl border-2 border-[#161A2E] bg-white p-3">
-                    <label className="flex items-center gap-2 font-bold text-[#161A2E]">
+                  <div className="flex flex-col gap-2 rounded-xl border-2 border-ink bg-white p-3">
+                    <label className="flex items-center gap-2 font-bold text-ink">
                       <input
                         type="checkbox"
                         checked={dspConfig.hpfEnabled}
                         disabled={!dspConfig.dspEnabled}
                         onChange={(e) => handleUpdateDsp({ hpfEnabled: e.target.checked })}
-                        className="accent-[#1E2A5E]"
+                        className="accent-ink"
                       />
                       <span>High-Pass Filter ({dspConfig.hpfFrequencyHz} Hz)</span>
                     </label>
@@ -1575,42 +1578,42 @@ export function HostConsole({
                       disabled={!dspConfig.dspEnabled || !dspConfig.hpfEnabled}
                       value={dspConfig.hpfFrequencyHz}
                       onChange={(e) => handleUpdateDsp({ hpfFrequencyHz: Number(e.target.value) })}
-                      className="w-full accent-[#1E2A5E] disabled:opacity-40"
+                      className="w-full accent-ink disabled:opacity-40"
                     />
-                    <span className="text-[11px] font-semibold text-[#4A5070]">
+                    <span className="text-[11px] font-medium text-ink/75">
                       Reduces handling rumble (80–150 Hz, Q = 0.707).
                     </span>
                   </div>
 
                   {/* Experimental Dynamics Compressor */}
-                  <div className="flex flex-col gap-2 rounded-xl border-2 border-[#161A2E] bg-white p-3">
-                    <label className="flex items-center gap-2 font-bold text-[#161A2E]">
+                  <div className="flex flex-col gap-2 rounded-xl border-2 border-ink bg-white p-3">
+                    <label className="flex items-center gap-2 font-bold text-ink">
                       <input
                         type="checkbox"
                         checked={dspConfig.compressorEnabled}
                         disabled={!dspConfig.dspEnabled}
                         onChange={(e) => handleUpdateDsp({ compressorEnabled: e.target.checked })}
-                        className="accent-[#1E2A5E]"
+                        className="accent-ink"
                       />
                       <span>Experimental Compressor</span>
                     </label>
-                    <span className="text-[11px] font-semibold text-[#4A5070]">
+                    <span className="text-[11px] font-medium text-ink/75">
                       Threshold -18 dB · Knee 12 dB · Ratio 12:1 · 3 ms attack. Not a brick-wall
                       limiter.
                     </span>
                   </div>
 
                   {/* Audio Output Device Picker (Chromium setSinkId) */}
-                  <div className="flex flex-col gap-2 rounded-xl border-2 border-[#161A2E] bg-white p-3">
+                  <div className="flex flex-col gap-2 rounded-xl border-2 border-ink bg-white p-3">
                     <div className="flex items-center justify-between gap-2">
-                      <label htmlFor="host-output-device" className="font-bold text-[#161A2E]">
+                      <label htmlFor="host-output-device" className="font-bold text-ink">
                         Audio Output Device
                       </label>
                       {outputSelectionSupported && (
                         <button
                           type="button"
                           onClick={() => void refreshOutputDevices()}
-                          className="text-[11px] font-extrabold text-[#1E2A5E] underline"
+                          className="text-[11px] font-extrabold text-ink underline decoration-2 underline-offset-2"
                         >
                           Refresh
                         </button>
@@ -1621,7 +1624,7 @@ export function HostConsole({
                         id="host-output-device"
                         value={selectedOutputId}
                         onChange={(e) => void handleSelectOutputDevice(e.target.value)}
-                        className="rounded-xl border-2 border-[#161A2E] bg-[#FFF8F0] px-2.5 py-1.5 text-xs font-semibold text-[#161A2E]"
+                        className="rounded-xl border-2 border-ink bg-cream px-2.5 py-1.5 text-xs font-semibold text-ink"
                       >
                         {outputDevices.length === 0 ? (
                           <option value="">Default System Output</option>
@@ -1634,13 +1637,13 @@ export function HostConsole({
                         )}
                       </select>
                     ) : (
-                      <p className="text-[11px] font-semibold text-[#4A5070]">
+                      <p className="text-[11px] font-medium text-ink/75">
                         Output device switching is supported on Chromium browsers in HTTPS; Safari
                         and Firefox use your OS default output.
                       </p>
                     )}
                     {outputNotice && (
-                      <p role="status" className="text-[11px] font-bold text-[#1E2A5E]">
+                      <p role="status" className="text-[11px] font-bold text-ink">
                         {outputNotice}
                       </p>
                     )}
@@ -1659,23 +1662,23 @@ export function HostConsole({
                 ? "mr-card-peach p-5"
                 : activeSpeaker
                   ? "mr-card-coral p-5"
-                  : "mr-card-navy p-5"
+                  : "mr-card-ink p-5"
             }
           >
             {isRevoking ? (
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <div className="mr-pill mr-pill-coral mb-2 text-xs uppercase">
+                  <div className="mr-pill mr-pill-coral mb-2 font-mono text-xs uppercase">
                     REVOKING — FAIL-CLOSED
                   </div>
-                  <p className="text-sm font-bold text-[#161A2E]">
+                  <p className="text-sm font-bold text-ink">
                     Revoking mic permission… Mute physical mixer channel if needed, then retry Mute.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => void handleCut()}
-                  className="mr-btn mr-btn-navy w-full px-5 py-3 text-sm sm:w-auto"
+                  className="mr-btn mr-btn-ink w-full px-5 py-3 text-sm sm:w-auto"
                 >
                   RETRY MUTE MIC (SPACEBAR)
                 </button>
@@ -1684,12 +1687,12 @@ export function HostConsole({
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="flex min-w-0 flex-col gap-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="mr-pill mr-pill-navy text-xs uppercase">
-                      <i className="mr-dot !bg-[#FF8066]" aria-hidden="true" />
+                    <span className="mr-pill mr-pill-ink font-mono text-xs uppercase">
+                      <i className="mr-dot !bg-coral" aria-hidden="true" />
                       {activeSpeaker.trackLiveAt ? "ON AIR" : "WAITING FOR MIC"}
                     </span>
                     <span
-                      className="mr-pill mr-pill-cream font-mono text-xs"
+                      className="mr-pill mr-pill-white font-mono text-xs"
                       data-testid="speaker-countdown"
                     >
                       {activeSpeaker.trackLiveAt
@@ -1698,12 +1701,12 @@ export function HostConsole({
                     </span>
                   </div>
                   <div
-                    className="mr-display break-words text-3xl text-[#161A2E] sm:text-4xl"
+                    className="mr-display break-words text-3xl text-ink sm:text-4xl"
                     dir="auto"
                   >
                     {activeSpeaker.displayName}
                     {activeSpeaker.seatLabel ? (
-                      <span className="ml-2 font-sans text-base font-bold normal-case text-[#161A2E]/80">
+                      <span className="ml-2 font-sans text-base font-bold normal-case text-ink/80">
                         • {activeSpeaker.seatLabel}
                       </span>
                     ) : null}
@@ -1713,15 +1716,15 @@ export function HostConsole({
                 <button
                   type="button"
                   onClick={() => void handleCut()}
-                  className="mr-btn mr-btn-navy w-full px-6 py-4 text-base tracking-wide sm:w-auto"
+                  className="mr-btn mr-btn-ink w-full px-6 py-4 text-base tracking-wide sm:w-auto"
                 >
                   MUTE MIC (SPACEBAR)
                 </button>
               </div>
             ) : (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-[#FFF8F0]">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-cream">
                 <span>Floor Open — Select a queued attendee to grant the mic</span>
-                <span className="mr-pill mr-pill-cream text-xs">
+                <span className="mr-pill mr-pill-cream font-mono text-xs">
                   Spacebar always mutes the active mic
                 </span>
               </div>
@@ -1734,23 +1737,23 @@ export function HostConsole({
           {/* Voice Queue */}
           <div className="mr-card flex flex-col gap-3 p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="mr-display text-2xl text-[#161A2E]">
-                Voice Queue ({voiceQueue.length})
-              </h2>
-              <span className="text-xs font-bold text-[#4A5070]">Ordered by server sequence</span>
+              <h2 className="mr-display text-2xl text-ink">Voice Queue ({voiceQueue.length})</h2>
+              <span className="font-mono text-xs font-bold text-ink/65">
+                Ordered by server sequence
+              </span>
             </div>
 
             {!isEnded && !audioReady && (
               <div
                 role="status"
-                className="rounded-xl border-2 border-[#161A2E] bg-[#FBE4D2] px-3 py-2 text-xs font-extrabold text-[#161A2E]"
+                className="rounded-xl border-2 border-ink bg-peach px-3.5 py-2 text-xs font-extrabold text-ink"
               >
                 Start the audio engine first
               </div>
             )}
 
             {voiceQueue.length === 0 ? (
-              <p className="py-6 text-center text-sm font-semibold text-[#4A5070]">
+              <p className="py-6 text-center text-sm font-medium text-ink/65">
                 No raised hands yet.
               </p>
             ) : (
@@ -1766,24 +1769,24 @@ export function HostConsole({
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-xs font-bold text-[#4A5070]">
+                          <span className="font-mono text-xs font-bold text-ink/65">
                             #{item.sequenceNo}
                           </span>
-                          <span className="truncate font-extrabold text-[#161A2E]" dir="auto">
+                          <span className="truncate font-extrabold text-ink" dir="auto">
                             {item.displayName}
                           </span>
                           {item.seatLabel && (
-                            <span className="text-xs font-semibold text-[#4A5070]" dir="auto">
+                            <span className="text-xs font-semibold text-ink/70" dir="auto">
                               ({item.seatLabel})
                             </span>
                           )}
                           {item.connectionState !== "CONNECTED" && (
-                            <span className="mr-pill mr-pill-coral px-2 py-0 text-[10px]">
+                            <span className="mr-pill mr-pill-coral !px-2 !py-0 !text-[10px]">
                               Offline
                             </span>
                           )}
                           {item.status !== "QUEUED" && (
-                            <span className="mr-pill mr-pill-blue px-2 py-0 text-[10px]">
+                            <span className="mr-pill mr-pill-sky !px-2 !py-0 !text-[10px]">
                               {item.status}
                             </span>
                           )}
@@ -1806,7 +1809,7 @@ export function HostConsole({
                               : undefined
                         }
                         onClick={() => void handleApprove(item.id)}
-                        className="mr-btn mr-btn-navy mr-btn-sm px-3 py-1.5 text-xs"
+                        className="mr-btn mr-btn-electric mr-btn-sm px-3 py-1.5 text-xs"
                       >
                         {approvingRequestId === item.id ? "Approving…" : "Approve"}
                       </button>
@@ -1836,9 +1839,7 @@ export function HostConsole({
           {/* Text Questions Queue */}
           <div className="mr-card flex flex-col gap-3 p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="mr-display text-2xl text-[#161A2E]">
-                Text Questions ({textQueue.length})
-              </h2>
+              <h2 className="mr-display text-2xl text-ink">Text Questions ({textQueue.length})</h2>
               {snapshot?.spotlightQuestion && (
                 <button
                   type="button"
@@ -1851,7 +1852,7 @@ export function HostConsole({
             </div>
 
             {textQueue.length === 0 ? (
-              <p className="py-6 text-center text-sm font-semibold text-[#4A5070]">
+              <p className="py-6 text-center text-sm font-medium text-ink/65">
                 No text questions yet.
               </p>
             ) : (
@@ -1863,23 +1864,23 @@ export function HostConsole({
                       key={item.id}
                       className={`mr-queue-row flex flex-col gap-2 py-3 ${
                         isSpotlighted
-                          ? "my-1 rounded-2xl border-2 border-[#161A2E] bg-[#FBE4D2] px-3"
+                          ? "my-1 rounded-2xl border-2 border-ink bg-peach px-3.5"
                           : ""
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2 text-xs text-[#4A5070]">
+                      <div className="flex items-center justify-between gap-2 text-xs text-ink/70">
                         <span dir="auto">
-                          #{item.sequenceNo} •{" "}
-                          <strong className="text-[#161A2E]">{item.displayName}</strong>
+                          <span className="font-mono font-bold">#{item.sequenceNo}</span> •{" "}
+                          <strong className="text-ink">{item.displayName}</strong>
                           {item.seatLabel ? ` (${item.seatLabel})` : ""}
                         </span>
                         {isSpotlighted && (
-                          <span className="mr-pill mr-pill-coral px-2 py-0 text-[10px]">
+                          <span className="mr-pill mr-pill-coral !px-2 !py-0 font-mono !text-[10px]">
                             SPOTLIGHT
                           </span>
                         )}
                       </div>
-                      <p className="whitespace-pre-wrap text-sm font-semibold text-[#161A2E]" dir="auto">
+                      <p className="whitespace-pre-wrap text-sm font-semibold text-ink" dir="auto">
                         {item.textBody}
                       </p>
                       <div className="flex flex-wrap gap-2">
@@ -1888,7 +1889,7 @@ export function HostConsole({
                           disabled={isEnded}
                           onClick={() => void handleSpotlight(isSpotlighted ? null : item.id)}
                           className={`mr-btn mr-btn-sm px-3 py-1 text-xs ${
-                            isSpotlighted ? "mr-btn-coral" : "mr-btn-blue"
+                            isSpotlighted ? "mr-btn-coral" : "mr-btn-sky"
                           }`}
                         >
                           {isSpotlighted ? "Unspotlight" : "Spotlight on Projector"}
@@ -1897,7 +1898,7 @@ export function HostConsole({
                           type="button"
                           disabled={isEnded}
                           onClick={() => void handleCompleteText(item.id)}
-                          className="mr-btn mr-btn-navy mr-btn-sm px-3 py-1 text-xs"
+                          className="mr-btn mr-btn-ink mr-btn-sm px-3 py-1 text-xs"
                         >
                           Mark Answered
                         </button>
@@ -1919,11 +1920,11 @@ export function HostConsole({
         </section>
 
         {/* Interactive Host Keep-Awake & Tab-Discard Checklist (T2.5, docs/UI_SPEC.md & TDD §2.4) */}
-        <footer className="rounded-[20px] border-[2.5px] border-[#161A2E] bg-white px-4 py-3 text-xs text-[#161A2E] shadow-[4px_4px_0_#161A2E]">
+        <footer className="rounded-[20px] border-[2.5px] border-ink bg-white px-4 py-3 text-xs text-ink shadow-[4px_4px_0_#1a1a1a]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-3">
-              <span className="font-extrabold text-[#161A2E]">Host Laptop Hygiene</span>
-              <span className="text-[11px] font-semibold text-[#4A5070]">
+              <span className="font-extrabold text-ink">Host Laptop Hygiene</span>
+              <span className="font-mono text-[11px] font-semibold text-ink/70">
                 {hygieneChecked.filter(Boolean).length}/{HOST_HYGIENE_ITEMS.length} checked · Wake
                 Lock: {wakeLockStatus}
               </span>
@@ -1942,20 +1943,20 @@ export function HostConsole({
           {hygieneOpen && (
             <ul
               id="host-hygiene-checklist"
-              className="mt-3 flex flex-col gap-2 border-t-2 border-dashed border-[#E6CDB8] pt-3"
+              className="mt-3 flex flex-col gap-2 border-t-2 border-dashed border-divider pt-3"
             >
               {HOST_HYGIENE_ITEMS.map((item, idx) => (
                 <li key={item}>
-                  <label className="flex cursor-pointer items-start gap-2.5 font-semibold text-[#161A2E]">
+                  <label className="flex cursor-pointer items-start gap-2.5 font-semibold text-ink">
                     <input
                       type="checkbox"
                       checked={hygieneChecked[idx] ?? false}
                       onChange={() =>
                         setHygieneChecked((prev) => prev.map((v, i) => (i === idx ? !v : v)))
                       }
-                      className="mt-0.5 accent-[#1E2A5E]"
+                      className="mt-0.5 accent-ink"
                     />
-                    <span className={hygieneChecked[idx] ? "text-[#4A5070] line-through" : ""}>
+                    <span className={hygieneChecked[idx] ? "text-ink/50 line-through" : ""}>
                       {item}
                     </span>
                   </label>

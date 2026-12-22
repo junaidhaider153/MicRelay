@@ -193,7 +193,7 @@ export function HoldToTalkButton({
           WebkitTouchCallout: "none",
         }}
         className={`mr-btn flex min-h-14 w-full touch-none select-none flex-col items-center justify-center gap-0.5 px-5 py-3 text-center ${
-          isTransmitting ? "mr-btn-navy" : "mr-btn-coral"
+          isTransmitting ? "mr-btn-ink" : "mr-btn-coral"
         }`}
       >
         <span className="mr-display pointer-events-none select-none text-lg tracking-wide">
@@ -201,7 +201,7 @@ export function HoldToTalkButton({
         </span>
         <span
           className={`pointer-events-none select-none text-xs font-semibold ${
-            isTransmitting ? "text-[#FFF8F0]/90" : "text-[#161A2E]/85"
+            isTransmitting ? "text-cream/90" : "text-ink/85"
           }`}
         >
           {isTransmitting ? transmittingHint : idleHint}
@@ -230,20 +230,31 @@ export function HoldToTalkButton({
           WebkitUserSelect: "none",
           WebkitTouchCallout: "none",
         }}
-        className={`mr-big-circle flex h-40 w-40 touch-none select-none flex-col items-center justify-center gap-1.5 px-4 text-center sm:h-44 sm:w-44 ${
-          isTransmitting ? "!bg-[#1E2A5E] !text-[#FFF8F0]" : "!bg-[#FF8066] !text-[#161A2E]"
+        className={`mr-big-circle flex h-44 w-44 touch-none select-none flex-col items-center justify-center gap-2 px-4 text-center ${
+          isTransmitting ? "!bg-ink !text-cream" : "!bg-coral !text-ink"
         }`}
       >
-        <span className="pointer-events-none select-none text-3xl leading-none" aria-hidden="true">
-          🎤
-        </span>
+        <svg
+          aria-hidden="true"
+          className="pointer-events-none h-8 w-8 shrink-0 select-none"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+          <line x1="12" x2="12" y1="19" y2="22" />
+        </svg>
         <span className="mr-display pointer-events-none select-none text-xl leading-tight tracking-wide">
           {isTransmitting ? transmittingLabel : idleLabel}
         </span>
       </button>
       <span
         className={`pointer-events-none select-none text-center text-xs font-semibold ${
-          isTransmitting ? "text-[#161A2E]" : "text-[#FFF8F0]/90"
+          isTransmitting ? "text-ink" : "text-cream/90"
         }`}
       >
         {isTransmitting ? transmittingHint : idleHint}
