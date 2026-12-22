@@ -13,7 +13,7 @@
 | **Unit Tests** | Room state machine, queue ordering, Zod schemas, `MediaService` token grants (mocked SDK), PTT state transitions | Vitest | Yes (Every PR) |
 | **Integration Tests** | PostgreSQL transactions, `one_active_speaker_per_room` partial unique race, fail-closed cut, rate limits, Socket.IO snapshots | Vitest + Supertest + real PostgreSQL (`TEST_DATABASE_URL`; CI service container) | **Yes — part of `pnpm run gate`** (CI Postgres) |
 | **Adversarial Security** | Unauthorized publish attempts, forged `actorId`, QR brute-force, concurrent dual-approval races, stale JWT reconnect | Vitest + LiveKit test room | Yes |
-| **Browser E2E (smoke only)** | 3 specs: `join-and-queue`, `approve-and-cut`, `reconnect` (Chromium only) | Playwright (`--use-fake-device-for-media-stream --use-fake-ui-for-media-stream`) | PR optional / Nightly |
+| **Browser E2E (smoke only)** | 3 specs: `join-and-queue`, `approve-and-cut`, `reconnect` (Chromium only) | Playwright (`--use-fake-device-for-media-stream --use-fake-ui-for-media-stream`) | Yes (Every PR) |
 | **Control Load Test** | 50, 100, and 200 concurrent Socket.IO control joins, burst hand raises, reconnect storms | k6 (`tests/load/control_plane_200.js`) | Manual / Pilot Gate |
 | **Cross-Device & Network** | Physical Android Chrome & iOS Safari across Campus Wi-Fi, 4G/5G, and UDP-blocked TURN/TLS | Physical devices + network shaping | Manual / Pilot Gate |
 | **Real-Room Acoustic** | Actual PA speakers + USB interface + mixer: end-to-end latency (clap/pulse) and feedback margin | Independent acoustic recorder + AV tech | Manual / Venue Gate |

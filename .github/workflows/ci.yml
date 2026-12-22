@@ -41,3 +41,18 @@ jobs:
         run: if [ -d database/prisma/migrations ]; then pnpm db:deploy && pnpm db:generate; fi
       - name: Full gate (docs consistency, lint, typecheck, unit + integration incl. mutex race)
         run: pnpm run gate
+      - name: Build API & Web SPA
+        run: pnpm run build
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Browser E2E smoke tests (Playwright)
+        run: pnpm run test:e2e
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
