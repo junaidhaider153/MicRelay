@@ -46,6 +46,7 @@ const state = vi.hoisted(() => ({
   localTracks: [] as MockLocalAudioTrack[],
   events: [] as string[],
   seedParticipants: null as ((room: MockRoomInstance) => void) | null,
+  nextCreateLocalTrackPromise: null as Promise<MockLocalAudioTrack> | null,
 }));
 
 vi.mock("livekit-client", () => {
@@ -117,6 +118,11 @@ vi.mock("livekit-client", () => {
   }
 
   const createLocalAudioTrack = vi.fn(() => {
+    if (state.nextCreateLocalTrackPromise) {
+      const pending = state.nextCreateLocalTrackPromise;
+      state.nextCreateLocalTrackPromise = null;
+      return pending;
+    }
     const track: MockLocalAudioTrack = {
       mediaStreamTrack: { getSettings: () => ({ channelCount: 1, echoCancellation: true }) },
       mute: vi.fn(() => {
@@ -157,6 +163,7 @@ describe("livekitClient Host Talkback & Attendee Selective Host Subscription", (
     state.localTracks.length = 0;
     state.events.length = 0;
     state.seedParticipants = null;
+    state.nextCreateLocalTrackPromise = null;
     document.body.innerHTML = "";
   });
 
@@ -412,7 +419,32 @@ describe("livekitClient Host Talkback & Attendee Selective Host Subscription", (
     await expect(hostConn.enableTalkback?.()).rejects.toThrow(/Timed out publishing Talkback/i);
     expect(state.localTracks[2]!.stop).toHaveBeenCalledTimes(1);
 
-    // 4. Remote TrackUnmuted triggers onRemoteAudioUnmuted (for Turn #2 playback rescue)
+    // 4. Remote TrackSubscribed forwards attachToElement/detachFromElement & connectHostReceiveOnly calls room.startAudio()
+    expect(room.startAudio).toHaveBeenCalledTimes(1);
+
+    // 5. Capture timeout stops any late-resolved mic track so getUserMedia never leaks open mic hardware
+    const lateCapture: { resolve: ((track: MockLocalAudioTrack) => void) | null } = {
+      resolve: null,
+    };
+    state.nextCreateLocalTrackPromise = new Promise<MockLocalAudioTrack>((resolve) => {
+      lateCapture.resolve = resolve;
+    });
+    await expect(hostConn.enableTalkback?.()).rejects.toThrow(
+      /Timed out accessing Talkback microphone/i
+    );
+    const lateTrack: MockLocalAudioTrack = {
+      mediaStreamTrack: { getSettings: () => ({}) },
+      mute: vi.fn().mockResolvedValue(undefined),
+      unmute: vi.fn().mockResolvedValue(undefined),
+      stop: vi.fn(),
+      getRTCStatsReport: vi.fn().mockResolvedValue(new Map()),
+    };
+    lateCapture.resolve?.(lateTrack);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(lateTrack.stop).toHaveBeenCalledTimes(1);
+
+    // 6. Remote TrackUnmuted triggers onRemoteAudioUnmuted (for Turn #2 playback rescue)
     room.emit(
       "trackUnmuted",
       { kind: "audio", trackSid: "TR_ATT_2" },
@@ -422,6 +454,43 @@ describe("livekitClient Host Talkback & Attendee Selective Host Subscription", (
       participantIdentity: "p_attendee.turn2",
       trackSid: "TR_ATT_2",
     });
+
+    await hostConn.disconnect();
+  });
+
+  it("exposes LiveKit track.attach/detach wrappers on connectHostReceiveOnly TrackSubscribed events", async () => {
+    const subscribedEvents: Array<{
+      attachToElement?: (el: HTMLAudioElement) => void;
+      detachFromElement?: (el: HTMLAudioElement) => void;
+    }> = [];
+    const hostConn = await connectHostReceiveOnly({
+      livekitUrl: "wss://mock.livekit.cloud",
+      token: "lk-host-jwt",
+      onAudioTrackSubscribed: (ev) => subscribedEvents.push(ev),
+      onAudioTrackUnsubscribed: vi.fn(),
+    });
+
+    const room = state.rooms[0]!;
+    const mockRemoteTrack = {
+      kind: "audio",
+      sid: "TR_REMOTE_1",
+      mediaStreamTrack: { id: "mst-1" },
+      attach: vi.fn(),
+      detach: vi.fn(),
+    };
+    room.emit(
+      "trackSubscribed",
+      mockRemoteTrack,
+      { kind: "audio", trackSid: "TR_REMOTE_1" },
+      { identity: "p_speaker.12345678" }
+    );
+
+    expect(subscribedEvents).toHaveLength(1);
+    const fakeEl = document.createElement("audio");
+    subscribedEvents[0]?.attachToElement?.(fakeEl);
+    subscribedEvents[0]?.detachFromElement?.(fakeEl);
+    expect(mockRemoteTrack.attach).toHaveBeenCalledWith(fakeEl);
+    expect(mockRemoteTrack.detach).toHaveBeenCalledWith(fakeEl);
 
     await hostConn.disconnect();
   });

@@ -36,6 +36,9 @@ export interface RemoteAudioTrackEvent {
   mediaStreamTrack: MediaStreamTrack;
   participantIdentity: string;
   trackSid: string;
+  /** Optional LiveKit native element attach/detach helpers (keeps SDK isolated in livekitClient.ts). */
+  attachToElement?: (el: HTMLAudioElement) => void;
+  detachFromElement?: (el: HTMLAudioElement) => void;
 }
 
 export interface ConnectHostReceiveOnlyOptions {
@@ -118,7 +121,8 @@ function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === "AbortError";
 }
 
-const DEFAULT_TALKBACK_TIMEOUT_MS = 8_000;
+const DEFAULT_TALKBACK_CAPTURE_TIMEOUT_MS = 20_000;
+const DEFAULT_TALKBACK_PUBLISH_TIMEOUT_MS = 10_000;
 const DEFAULT_UNPUBLISH_TIMEOUT_MS = 5_000;
 
 async function withTimeout<T>(
@@ -415,7 +419,8 @@ export async function connectHostReceiveOnly(
   let pendingDisable: Promise<void> | null = null;
   let pendingEnable: Promise<void> | null = null;
   let disposed = false;
-  const talkbackTimeoutMs = options.talkbackTimeoutMs ?? DEFAULT_TALKBACK_TIMEOUT_MS;
+  const captureTimeoutMs = options.talkbackTimeoutMs ?? DEFAULT_TALKBACK_CAPTURE_TIMEOUT_MS;
+  const publishTimeoutMs = options.talkbackTimeoutMs ?? DEFAULT_TALKBACK_PUBLISH_TIMEOUT_MS;
 
   const stopTalkbackLocal = (): Promise<void> => {
     if (pendingDisable) {
@@ -486,6 +491,12 @@ export async function connectHostReceiveOnly(
       mediaStreamTrack,
       participantIdentity: participant.identity,
       trackSid: track.sid ?? "",
+      attachToElement: (el) => {
+        track.attach(el);
+      },
+      detachFromElement: (el) => {
+        track.detach(el);
+      },
     });
   };
 
@@ -542,6 +553,7 @@ export async function connectHostReceiveOnly(
       autoSubscribe: true,
       ...(options.forceRelay ? { rtcConfig: { iceTransportPolicy: "relay" } } : {}),
     });
+    void room.startAudio().catch(() => undefined);
     options.onConnectionStateChanged?.("connected");
   } catch (err) {
     disposed = true;
@@ -585,11 +597,33 @@ export async function connectHostReceiveOnly(
         }
 
         const constraints = buildSafeAudioConstraints();
-        const localTrack: LocalAudioTrack = await withTimeout(
-          createLocalAudioTrack(constraints),
-          talkbackTimeoutMs,
-          "Timed out accessing Talkback microphone"
+        let captureTimedOut = false;
+        const capturePromise = createLocalAudioTrack(constraints);
+        // Leak guard: if getUserMedia resolves AFTER timeout or disconnect, stop the mic immediately.
+        void capturePromise.then(
+          (lateTrack) => {
+            if (captureTimedOut || disposed) {
+              try {
+                lateTrack.stop();
+              } catch {
+                // Ignore stop errors on late-resolved mic track.
+              }
+            }
+          },
+          () => undefined
         );
+
+        let localTrack: LocalAudioTrack;
+        try {
+          localTrack = await withTimeout(
+            capturePromise,
+            captureTimeoutMs,
+            "Timed out accessing Talkback microphone"
+          );
+        } catch (err) {
+          captureTimedOut = true;
+          throw err;
+        }
         // Mute BEFORE publishing so arming Talkback produces zero open-mic blip.
         await localTrack.mute();
 
@@ -608,7 +642,7 @@ export async function connectHostReceiveOnly(
               forceStereo: false,
               stopMicTrackOnMute: false,
             }),
-            talkbackTimeoutMs,
+            publishTimeoutMs,
             "Timed out publishing Talkback microphone track"
           );
         } catch (err) {

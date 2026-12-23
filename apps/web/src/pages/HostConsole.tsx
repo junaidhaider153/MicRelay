@@ -694,8 +694,20 @@ export function HostConsole({
             setAudioStatus(nextState);
           }
         },
-        onAudioTrackSubscribed: ({ mediaStreamTrack, participantIdentity }) => {
-          activeEngine.attachRemoteTrack(mediaStreamTrack);
+        onAudioTrackSubscribed: ({
+          mediaStreamTrack,
+          participantIdentity,
+          attachToElement,
+          detachFromElement,
+        }) => {
+          if (attachToElement && detachFromElement) {
+            activeEngine.attachRemoteTrack(mediaStreamTrack, {
+              attach: attachToElement,
+              detach: detachFromElement,
+            });
+          } else {
+            activeEngine.attachRemoteTrack(mediaStreamTrack);
+          }
           activeEngine.setMuted(mutedRef.current || talkbackTransmittingRef.current);
           activeEngine.ensurePlaybackActive?.();
           subscribedIdentityRef.current = participantIdentity;
@@ -786,6 +798,8 @@ export function HostConsole({
         }
       } catch (err) {
         engineRef.current?.setTalkbackActive?.(false);
+        engineRef.current?.setMuted(mutedRef.current);
+        engineRef.current?.ensurePlaybackActive?.();
         talkbackEnabledRef.current = false;
         if (mountedRef.current) {
           setTalkbackEnabled(false);
@@ -824,6 +838,8 @@ export function HostConsole({
     } catch (err) {
       talkbackEnabledRef.current = false;
       engineRef.current?.setTalkbackActive?.(false);
+      engineRef.current?.setMuted(mutedRef.current);
+      engineRef.current?.ensurePlaybackActive?.();
       if (mountedRef.current) {
         setTalkbackEnabled(false);
         setErrorMessage(

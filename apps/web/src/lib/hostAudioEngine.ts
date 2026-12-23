@@ -1,20 +1,33 @@
 /**
- * Host Web Audio Engine (ADR-010, configs/audio_dsp.yaml, TDD §2.4, Ticket T2.2).
+ * Host Audio Engine (ADR-010, configs/audio_dsp.yaml, TDD §2.4, Ticket T2.2).
  *
- * Audio graph topology:
- *   Remote MediaStreamTrack -> MediaStreamAudioSourceNode
- *     -> inputNode (unity GainNode — stable entry point so live DSP toggles never detach source)
- *     -> [optional 120 Hz High-Pass BiquadFilterNode]
- *     -> [optional experimental DynamicsCompressorNode — NOT a brick-wall hardware limiter]
- *     -> masterGainNode (0.0..1.5 + instant Panic Mute)
- *     -> analyserNode (RMS / peak metering via requestAnimationFrame)
- *     -> AudioContext.destination (optional AudioContext.setSinkId on Chromium)
+ * Dual-path output architecture for rock-solid Windows Chrome / WASAPI & mobile reliability:
  *
- * Calibrated 440 Hz (-18 dBFS, 800 ms) Test Tone routes directly to masterGainNode so mixer
- * calibration is never colored by experimental DSP stages.
+ * 1. Direct HTML `<audio>` Output (default DSP Bypass mode, OR automatic fallback whenever
+ *    AudioContext fails / errors / is not running):
+ *      LiveKit RemoteAudioTrack.attach(<audio>) -> OS media renderer (same path as YouTube)
+ *      - Honours Panic Mute (`audioEl.muted`), Master Gain (`audioEl.volume` 0..1),
+ *        Spacebar Cut (`detachRemoteTrack`), and Chromium `audioEl.setSinkId`.
+ *      - `analyserNode` stays disconnected from `AudioContext.destination` (zero double-audio)
+ *        while `sourceNode -> inputNode -> masterGainNode -> analyserNode` still drives live VU
+ *        metering whenever AudioContext is available.
  *
- * Chromium quirk: attaches a hidden MUTED <audio> element (muted=true BEFORE play())
- * so WebRTC remote tracks reliably pump audio into Web Audio without double-audio playback.
+ * 2. Experimental Web Audio DSP Output (only when host explicitly enables DSP AND
+ *    AudioContext is healthy and running):
+ *      Remote MediaStreamTrack -> MediaStreamAudioSourceNode
+ *        -> inputNode (unity GainNode)
+ *        -> [optional 120 Hz High-Pass BiquadFilterNode]
+ *        -> [optional experimental DynamicsCompressorNode — NOT a brick-wall hardware limiter]
+ *        -> masterGainNode (0.0..1.5 + instant Panic Mute)
+ *        -> analyserNode
+ *        -> AudioContext.destination
+ *      - Hidden `<audio>` element is muted BEFORE `play()` to prevent double-audio while
+ *        pumping WebRTC frames in Chromium. If AudioContext subsequently emits an error or
+ *        stops running, output automatically fails over to the unmuted `<audio>` element.
+ *
+ * Calibrated 440 Hz (-18 dBFS, 800 ms) Test Tone plays via an in-memory PCM WAV Blob
+ * (`<audio>`) in Bypass/fallback mode (immune to WebAudio renderer errors) and via
+ * Web Audio OscillatorNode when DSP is active and healthy.
  */
 
 export const MASTER_GAIN_MIN = 0.0;
@@ -25,6 +38,11 @@ export const HPF_FREQ_MIN_HZ = 80;
 export const HPF_FREQ_MAX_HZ = 150;
 export const HPF_FREQ_DEFAULT_HZ = 120;
 export const HPF_Q_DEFAULT = 0.707;
+
+const TEST_TONE_FREQ_HZ = 440;
+const TEST_TONE_DURATION_SEC = 0.8;
+const TEST_TONE_AMPLITUDE = 0.1259; // -18 dBFS ~= 10^(-18 / 20)
+const TEST_TONE_SAMPLE_RATE = 22_050;
 
 export interface HostDspConfig {
   /** false = DSP Bypass ON (default per ADR-010 & configs/audio_dsp.yaml). */
@@ -60,14 +78,36 @@ export type OutputDeviceResult =
   | { ok: true; deviceId: string }
   | { ok: false; code: OutputDeviceErrorCode; message: string };
 
+/**
+ * Optional LiveKit track attachment adapter so `HostAudioEngine` can bind via
+ * `track.attach(audioEl)` / `track.detach(audioEl)` while keeping `livekit-client`
+ * imports strictly isolated inside `livekitClient.ts`.
+ */
+export interface RemoteTrackAttachment {
+  attach: (el: HTMLAudioElement) => void;
+  detach: (el: HTMLAudioElement) => void;
+}
+
 interface AudioContextWithSinkId extends AudioContext {
   setSinkId?: (sinkId: string) => Promise<void>;
+}
+
+type HTMLAudioElementWithSinkId = HTMLAudioElement & {
+  playsInline?: boolean;
+};
+
+interface ActiveTestToneEntry {
+  el: HTMLAudioElementWithSinkId;
+  url: string | null;
+  cleanup: () => void;
 }
 
 export interface HostAudioEngineDeps {
   createAudioContext?: () => AudioContext;
   createMediaStream?: (tracks: MediaStreamTrack[]) => MediaStream;
   createAudioElement?: () => HTMLAudioElement;
+  createObjectURL?: (blob: Blob) => string;
+  revokeObjectURL?: (url: string) => void;
   enumerateDevices?: () => Promise<MediaDeviceInfo[]>;
   supportsSetSinkId?: () => boolean;
   requestAnimationFrame?: (cb: FrameRequestCallback) => number;
@@ -77,6 +117,11 @@ export interface HostAudioEngineDeps {
 function clampGain(value: number): number {
   if (!Number.isFinite(value)) return MASTER_GAIN_DEFAULT;
   return Math.min(MASTER_GAIN_MAX, Math.max(MASTER_GAIN_MIN, value));
+}
+
+function clampElementVolume(value: number): number {
+  if (!Number.isFinite(value)) return 1.0;
+  return Math.min(1.0, Math.max(0.0, value));
 }
 
 function clampHpfFrequency(value: number): number {
@@ -93,16 +138,71 @@ function safeDisconnect(node: AudioNode | null): void {
   }
 }
 
+/**
+ * Generates an in-memory 440 Hz, -18 dBFS, 800 ms mono 16-bit PCM WAV Blob with
+ * short 10 ms fade-in/fade-out ramps so HTML `<audio>` test tones never click and
+ * play reliably through the OS media renderer even if AudioContext fails.
+ */
+export function createTestToneWavBlob(): Blob {
+  const sampleCount = Math.floor(TEST_TONE_SAMPLE_RATE * TEST_TONE_DURATION_SEC);
+  const fadeSamples = Math.min(Math.floor(TEST_TONE_SAMPLE_RATE * 0.01), Math.floor(sampleCount / 4));
+  const dataBytes = sampleCount * 2;
+  const buffer = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buffer);
+
+  const writeAscii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i += 1) {
+      view.setUint8(offset + i, text.charCodeAt(i));
+    }
+  };
+
+  writeAscii(0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, TEST_TONE_SAMPLE_RATE, true);
+  view.setUint32(28, TEST_TONE_SAMPLE_RATE * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  writeAscii(36, "data");
+  view.setUint32(40, dataBytes, true);
+
+  for (let i = 0; i < sampleCount; i += 1) {
+    let envelope = 1.0;
+    if (i < fadeSamples) {
+      envelope = i / fadeSamples;
+    } else if (i >= sampleCount - fadeSamples) {
+      envelope = (sampleCount - 1 - i) / fadeSamples;
+    }
+    const sample =
+      Math.sin((2 * Math.PI * TEST_TONE_FREQ_HZ * i) / TEST_TONE_SAMPLE_RATE) *
+      TEST_TONE_AMPLITUDE *
+      envelope;
+    const pcm = Math.max(-32768, Math.min(32767, Math.round(sample * 32767)));
+    view.setInt16(44 + i * 2, pcm, true);
+  }
+
+  return new Blob([buffer], { type: "audio/wav" });
+}
+
 export class HostAudioEngine {
   private readonly deps: HostAudioEngineDeps;
+  private initialized = false;
   private ctx: AudioContext | null = null;
+  private audioContextErrored = false;
+  private analyserConnectedToDestination = false;
   private inputNode: GainNode | null = null;
   private hpfNode: BiquadFilterNode | null = null;
   private compressorNode: DynamicsCompressorNode | null = null;
   private masterGainNode: GainNode | null = null;
   private analyserNode: AnalyserNode | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
-  private sinkAudioEl: HTMLAudioElement | null = null;
+  private sinkAudioEl: HTMLAudioElementWithSinkId | null = null;
+  private activeAttachment: RemoteTrackAttachment | null = null;
+  private activeTestTones = new Set<ActiveTestToneEntry>();
   private meterRafId: number | null = null;
   private meterBuffer: Float32Array<ArrayBuffer> | null = null;
   private onMeterCallback: ((reading: AudioMeterReading) => void) | null = null;
@@ -110,18 +210,34 @@ export class HostAudioEngine {
   private masterGain = MASTER_GAIN_DEFAULT;
   private muted = false;
   private talkbackActive = false;
-  private directElementRoutingActive = false;
   private dspConfig: HostDspConfig = { ...HOST_DSP_DEFAULTS };
   private outputDeviceId = "";
   private activeTrackId: string | null = null;
   private activeTrack: MediaStreamTrack | null = null;
+
+  private readonly handleCtxError = () => {
+    this.audioContextErrored = true;
+    this.syncOutputRouting();
+  };
+
+  private readonly handleCtxStateChange = () => {
+    this.syncOutputRouting();
+  };
 
   constructor(deps: HostAudioEngineDeps = {}) {
     this.deps = deps;
   }
 
   get isInitialized(): boolean {
-    return this.ctx !== null;
+    return this.initialized;
+  }
+
+  get isAudioContextHealthy(): boolean {
+    return this.ctx !== null && !this.audioContextErrored && this.ctx.state === "running";
+  }
+
+  get isDirectElementOutputActive(): boolean {
+    return this.shouldUseDirectElementOutput();
   }
 
   get isMuted(): boolean {
@@ -141,7 +257,8 @@ export class HostAudioEngine {
   }
 
   /**
-   * Feature-detects `AudioContext.setSinkId` safely both before and after `init()`.
+   * Feature-detects output device selection (`AudioContext.setSinkId` or
+   * `HTMLAudioElement.setSinkId`) safely both before and after `init()`.
    * Supported in Chromium desktop/Android in secure contexts; unsupported in Safari & Firefox.
    */
   isOutputSelectionSupported(): boolean {
@@ -151,12 +268,23 @@ export class HostAudioEngine {
     if (typeof window !== "undefined" && window.isSecureContext === false) {
       return false;
     }
-    if (this.ctx) {
-      return typeof (this.ctx as AudioContextWithSinkId).setSinkId === "function";
+    if (this.ctx && typeof (this.ctx as AudioContextWithSinkId).setSinkId === "function") {
+      return true;
+    }
+    if (this.sinkAudioEl && typeof this.sinkAudioEl.setSinkId === "function") {
+      return true;
     }
     if (typeof AudioContext !== "undefined") {
       const proto = AudioContext.prototype as unknown as { setSinkId?: unknown };
-      return typeof proto.setSinkId === "function";
+      if (typeof proto.setSinkId === "function") {
+        return true;
+      }
+    }
+    if (typeof HTMLMediaElement !== "undefined") {
+      const mediaProto = HTMLMediaElement.prototype as unknown as { setSinkId?: unknown };
+      if (typeof mediaProto.setSinkId === "function") {
+        return true;
+      }
     }
     return false;
   }
@@ -207,8 +335,9 @@ export class HostAudioEngine {
   }
 
   /**
-   * Routes AudioContext output to the requested `deviceId` (or `""` for OS default).
-   * Safe to call before `init()` (stored and applied when `init()` initializes the AudioContext).
+   * Routes output to the requested `deviceId` (or `""` for OS default) across both
+   * `AudioContext.setSinkId` and the active `<audio>` sink element.
+   * Safe to call before `init()` (stored and applied when `init()` or `attachRemoteTrack()` runs).
    * On `NotFoundError` / `NotAllowedError`, automatically falls back to `""` without breaking playback.
    */
   async setOutputDevice(deviceId: string): Promise<OutputDeviceResult> {
@@ -222,32 +351,51 @@ export class HostAudioEngine {
       };
     }
 
-    if (!this.ctx) {
+    if (!this.initialized && !this.ctx && !this.sinkAudioEl) {
       this.outputDeviceId = normalizedId;
       return { ok: true, deviceId: normalizedId };
     }
 
-    const ctxWithSink = this.ctx as AudioContextWithSinkId;
-    if (typeof ctxWithSink.setSinkId !== "function") {
-      return {
-        ok: false,
-        code: "UNSUPPORTED",
-        message: "Output device switching is not supported in this browser.",
-      };
+    const ctxWithSink =
+      this.ctx && !this.audioContextErrored
+        ? (this.ctx as AudioContextWithSinkId)
+        : null;
+    const elWithSink = this.sinkAudioEl;
+
+    const canSetCtx = Boolean(ctxWithSink && typeof ctxWithSink.setSinkId === "function");
+    const canSetEl = Boolean(elWithSink && typeof elWithSink.setSinkId === "function");
+
+    if (!canSetCtx && !canSetEl) {
+      this.outputDeviceId = normalizedId;
+      return { ok: true, deviceId: normalizedId };
     }
 
     try {
-      await ctxWithSink.setSinkId(normalizedId);
+      if (canSetCtx && ctxWithSink?.setSinkId) {
+        await ctxWithSink.setSinkId(normalizedId);
+      }
+      if (canSetEl && elWithSink?.setSinkId) {
+        await elWithSink.setSinkId(normalizedId);
+      }
       this.outputDeviceId = normalizedId;
       return { ok: true, deviceId: normalizedId };
     } catch (err) {
       const errName = err instanceof Error ? err.name : "";
       this.outputDeviceId = "";
       if (normalizedId !== "") {
-        try {
-          await ctxWithSink.setSinkId("");
-        } catch {
-          // Best-effort fallback to default system output.
+        if (canSetCtx && ctxWithSink?.setSinkId) {
+          try {
+            await ctxWithSink.setSinkId("");
+          } catch {
+            // Best-effort fallback to default system output.
+          }
+        }
+        if (canSetEl && elWithSink?.setSinkId) {
+          try {
+            await elWithSink.setSinkId("");
+          } catch {
+            // Best-effort fallback to default system output.
+          }
         }
       }
 
@@ -276,93 +424,131 @@ export class HostAudioEngine {
   /**
    * Must be called inside an explicit user gesture (e.g., "Start Audio Engine" click)
    * to satisfy iOS Safari / Chromium autoplay policies.
+   *
+   * Uses OS-native `new AudioContext()` (no forced `sampleRate` or `latencyHint`) so
+   * Windows Chrome WASAPI drivers do not fail with device/renderer errors. If AudioContext
+   * still fails to initialize or resume, degrades cleanly to direct HTML `<audio>` playback
+   * rather than blocking host startup.
    */
   async init(onMeter?: (reading: AudioMeterReading) => void): Promise<void> {
     if (onMeter) {
       this.onMeterCallback = onMeter;
     }
 
-    if (!this.ctx) {
-      const createCtx =
-        this.deps.createAudioContext ??
-        (() => new AudioContext({ latencyHint: "interactive" }));
-      const ctx = createCtx();
+    this.initialized = true;
 
-      const inputNode = ctx.createGain();
-      inputNode.gain.value = 1.0;
+    if (!this.ctx && !this.audioContextErrored) {
+      try {
+        const createCtx = this.deps.createAudioContext ?? (() => new AudioContext());
+        const ctx = createCtx();
 
-      const hpfNode = ctx.createBiquadFilter();
-      hpfNode.type = "highpass";
-      hpfNode.frequency.value = this.dspConfig.hpfFrequencyHz;
-      hpfNode.Q.value = HPF_Q_DEFAULT;
+        if (typeof ctx.addEventListener === "function") {
+          ctx.addEventListener("error", this.handleCtxError);
+          ctx.addEventListener("statechange", this.handleCtxStateChange);
+        }
 
-      // Experimental dynamics smoothing (configs/audio_dsp.yaml — NOT a brick-wall limiter).
-      const compressorNode = ctx.createDynamicsCompressor();
-      compressorNode.threshold.value = -18;
-      compressorNode.knee.value = 12;
-      compressorNode.ratio.value = 12;
-      compressorNode.attack.value = 0.003;
-      compressorNode.release.value = 0.15;
+        const inputNode = ctx.createGain();
+        inputNode.gain.value = 1.0;
 
-      const gainNode = ctx.createGain();
-      gainNode.gain.value = this.muted ? 0 : this.masterGain;
+        const hpfNode = ctx.createBiquadFilter();
+        hpfNode.type = "highpass";
+        hpfNode.frequency.value = this.dspConfig.hpfFrequencyHz;
+        hpfNode.Q.value = HPF_Q_DEFAULT;
 
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.6;
+        // Experimental dynamics smoothing (configs/audio_dsp.yaml — NOT a brick-wall limiter).
+        const compressorNode = ctx.createDynamicsCompressor();
+        compressorNode.threshold.value = -18;
+        compressorNode.knee.value = 12;
+        compressorNode.ratio.value = 12;
+        compressorNode.attack.value = 0.003;
+        compressorNode.release.value = 0.15;
 
-      // Permanent post-DSP tail: never disconnected during live DSP toggles.
-      gainNode.connect(analyser);
-      analyser.connect(ctx.destination);
+        const gainNode = ctx.createGain();
+        gainNode.gain.value = this.muted ? 0 : this.masterGain;
 
-      this.ctx = ctx;
-      this.inputNode = inputNode;
-      this.hpfNode = hpfNode;
-      this.compressorNode = compressorNode;
-      this.masterGainNode = gainNode;
-      this.analyserNode = analyser;
-      this.meterBuffer = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.6;
 
-      // Apply any DSP config stored before init() (defaults to bypass per ADR-010).
-      this.rewireDspChain();
+        // Permanent post-DSP meter tap; destination connection is managed by syncOutputRouting()
+        // so Bypass/fallback mode uses unmuted `<audio>` with zero double-audio.
+        gainNode.connect(analyser);
 
-      // Apply any non-default output device selected before init() (best effort).
-      if (this.outputDeviceId && this.isOutputSelectionSupported()) {
-        await this.setOutputDevice(this.outputDeviceId);
+        this.ctx = ctx;
+        this.inputNode = inputNode;
+        this.hpfNode = hpfNode;
+        this.compressorNode = compressorNode;
+        this.masterGainNode = gainNode;
+        this.analyserNode = analyser;
+        this.analyserConnectedToDestination = false;
+        this.meterBuffer = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
+
+        // Apply any DSP config stored before init() (defaults to bypass per ADR-010).
+        this.rewireDspChain();
+
+        // Apply any non-default output device selected before init() (best effort).
+        if (this.outputDeviceId && this.isOutputSelectionSupported()) {
+          await this.setOutputDevice(this.outputDeviceId);
+        }
+      } catch {
+        // Degrade gracefully to direct HTML `<audio>` playback if WebAudio fails to open.
+        this.audioContextErrored = true;
       }
     }
 
-    if (this.ctx.state !== "running") {
-      await this.ctx.resume();
+    if (this.ctx && !this.audioContextErrored && this.ctx.state !== "running") {
+      try {
+        await this.ctx.resume();
+      } catch {
+        this.audioContextErrored = true;
+      }
     }
 
-    this.startMeterLoop();
+    this.syncOutputRouting();
+
+    if (this.ctx && !this.audioContextErrored) {
+      this.startMeterLoop();
+    }
   }
 
   private shouldUseDirectElementOutput(): boolean {
-    // When Host Talkback holds getUserMedia() open while DSP is in Bypass (default),
-    // route remote attendee playback through the DOM <audio> element so OS/Bluetooth/Safari
-    // Voice Communication AEC sessions never silence Web Audio output.
-    return this.talkbackActive && !this.dspConfig.dspEnabled;
+    // Use unmuted HTML `<audio>` (same renderer as YouTube) whenever DSP is in Bypass
+    // (default per ADR-010) OR whenever AudioContext errored / is not running.
+    // Only route speaker output through AudioContext.destination when DSP is explicitly
+    // enabled AND AudioContext is healthy and running.
+    return (
+      !this.dspConfig.dspEnabled ||
+      this.audioContextErrored ||
+      !this.ctx ||
+      this.ctx.state !== "running"
+    );
   }
 
   private syncOutputRouting(): void {
     const useDirect = this.shouldUseDirectElementOutput();
 
-    if (useDirect !== this.directElementRoutingActive) {
-      this.directElementRoutingActive = useDirect;
-      if (this.analyserNode && this.ctx) {
-        safeDisconnect(this.analyserNode);
-        if (!useDirect) {
+    if (this.analyserNode && this.ctx) {
+      if (useDirect) {
+        if (this.analyserConnectedToDestination) {
+          safeDisconnect(this.analyserNode);
+          this.analyserConnectedToDestination = false;
+        }
+      } else if (!this.analyserConnectedToDestination) {
+        try {
           this.analyserNode.connect(this.ctx.destination);
+          this.analyserConnectedToDestination = true;
+        } catch {
+          this.audioContextErrored = true;
+          this.analyserConnectedToDestination = false;
         }
       }
     }
 
+    const effectiveUseDirect = this.shouldUseDirectElementOutput();
     if (this.sinkAudioEl) {
-      if (useDirect) {
+      if (effectiveUseDirect) {
         this.sinkAudioEl.muted = this.muted;
-        this.sinkAudioEl.volume = Math.min(1, Math.max(0, this.masterGain));
+        this.sinkAudioEl.volume = clampElementVolume(this.masterGain);
         if (this.sinkAudioEl.paused && this.activeTrack) {
           void Promise.resolve(this.sinkAudioEl.play()).catch(() => undefined);
         }
@@ -396,16 +582,9 @@ export class HostAudioEngine {
     if (this.masterGainNode) {
       this.masterGainNode.gain.value = this.muted ? 0 : this.masterGain;
     }
-    if (this.sinkAudioEl) {
-      if (this.shouldUseDirectElementOutput()) {
-        this.sinkAudioEl.muted = this.muted;
-        this.sinkAudioEl.volume = Math.min(1, Math.max(0, this.masterGain));
-      } else {
-        this.sinkAudioEl.muted = true;
-      }
-      if (this.sinkAudioEl.paused && this.activeTrack) {
-        void Promise.resolve(this.sinkAudioEl.play()).catch(() => undefined);
-      }
+    this.syncOutputRouting();
+    if (this.sinkAudioEl && this.sinkAudioEl.paused && this.activeTrack) {
+      void Promise.resolve(this.sinkAudioEl.play()).catch(() => undefined);
     }
   }
 
@@ -414,8 +593,16 @@ export class HostAudioEngine {
    * `getUserMedia()` during Host Talkback activation or backgrounding).
    */
   resumeIfSuspended(): void {
-    if (this.ctx && this.ctx.state === "suspended") {
-      void this.ctx.resume().catch(() => undefined);
+    if (this.ctx && !this.audioContextErrored && this.ctx.state === "suspended") {
+      void this.ctx
+        .resume()
+        .then(() => {
+          this.syncOutputRouting();
+        })
+        .catch(() => {
+          this.audioContextErrored = true;
+          this.syncOutputRouting();
+        });
     }
   }
 
@@ -441,8 +628,8 @@ export class HostAudioEngine {
 
     if (this.ctx && this.inputNode && this.masterGainNode) {
       this.rewireDspChain();
-      this.syncOutputRouting();
     }
+    this.syncOutputRouting();
 
     return this.currentDspConfig;
   }
@@ -472,16 +659,21 @@ export class HostAudioEngine {
   }
 
   /**
-   * Attaches a remote audio MediaStreamTrack to the Web Audio graph.
+   * Attaches a remote audio track to the host playback engine.
    * Always detaches any previously attached track first so rapid speaker handoffs
    * never leak nodes or overlap playback.
+   *
+   * Uses LiveKit's `attachment.attach(audioEl)` when provided (falling back to
+   * `audioEl.srcObject = new MediaStream([track])`), and explicitly re-syncs
+   * `autoplay`, `muted`, `volume`, and `setSinkId` AFTER `attach()` so LiveKit's
+   * attach helper can never leave the element muted or reset volume.
    */
-  attachRemoteTrack(track: MediaStreamTrack): void {
-    if (!this.ctx || !this.inputNode) {
+  attachRemoteTrack(track: MediaStreamTrack, attachment?: RemoteTrackAttachment): void {
+    if (!this.initialized) {
       throw new Error("HostAudioEngine must be initialized before attaching a remote track");
     }
 
-    // Ensure AudioContext is running and gain matches current mute state (prevents Turn #2 silence).
+    // Resume AudioContext if suspended (for live VU metering / DSP) and sync gain.
     this.resumeIfSuspended();
     if (this.masterGainNode) {
       this.masterGainNode.gain.value = this.muted ? 0 : this.masterGain;
@@ -496,16 +688,12 @@ export class HostAudioEngine {
 
     const useDirect = this.shouldUseDirectElementOutput();
 
-    // Hidden <audio> element pumps WebRTC remote tracks in Chromium and provides direct
-    // Voice-Communication output when Talkback holds the mic open in DSP Bypass mode.
-    // Set muted BEFORE srcObject and play() to prevent any brief double-audio playback.
+    // Pre-configure muted/volume BEFORE attach/play to prevent any brief double-audio
+    // when DSP mode routes output through AudioContext.destination.
     const createEl = this.deps.createAudioElement ?? (() => document.createElement("audio"));
-    const audioEl = createEl() as HTMLAudioElement & {
-      playsInline?: boolean;
-      setSinkId?: (sinkId: string) => Promise<void>;
-    };
+    const audioEl = createEl() as HTMLAudioElementWithSinkId;
     audioEl.muted = useDirect ? this.muted : true;
-    audioEl.volume = Math.min(1, Math.max(0, this.masterGain));
+    audioEl.volume = clampElementVolume(this.masterGain);
     audioEl.autoplay = true;
     audioEl.playsInline = true;
     if (typeof audioEl.setAttribute === "function") {
@@ -518,10 +706,7 @@ export class HostAudioEngine {
       audioEl.style.opacity = "0";
       audioEl.style.pointerEvents = "none";
     }
-    audioEl.srcObject = stream;
-    if (this.outputDeviceId && typeof audioEl.setSinkId === "function") {
-      void audioEl.setSinkId(this.outputDeviceId).catch(() => undefined);
-    }
+
     if (
       typeof document !== "undefined" &&
       typeof Node !== "undefined" &&
@@ -531,12 +716,37 @@ export class HostAudioEngine {
     ) {
       document.body.appendChild(audioEl);
     }
+
+    if (attachment) {
+      attachment.attach(audioEl);
+    } else {
+      audioEl.srcObject = stream;
+    }
+
+    // Explicitly re-sync playback properties AFTER `track.attach(audioEl)` so LiveKit's
+    // attach call can never leave the element muted or reset volume / sinkId.
+    audioEl.autoplay = true;
+    audioEl.muted = useDirect ? this.muted : true;
+    audioEl.volume = clampElementVolume(this.masterGain);
+    if (this.outputDeviceId && typeof audioEl.setSinkId === "function") {
+      void audioEl.setSinkId(this.outputDeviceId).catch(() => undefined);
+    }
+
     void Promise.resolve(audioEl.play()).catch(() => undefined);
 
-    const source = this.ctx.createMediaStreamSource(stream);
-    source.connect(this.inputNode);
+    // Wire Web Audio source for live VU metering (and DSP when enabled) when AudioContext is alive.
+    let source: MediaStreamAudioSourceNode | null = null;
+    if (this.ctx && this.inputNode && !this.audioContextErrored) {
+      try {
+        source = this.ctx.createMediaStreamSource(stream);
+        source.connect(this.inputNode);
+      } catch {
+        this.audioContextErrored = true;
+      }
+    }
 
     this.sinkAudioEl = audioEl;
+    this.activeAttachment = attachment ?? null;
     this.sourceNode = source;
     this.activeTrackId = track.id;
     this.activeTrack = track;
@@ -552,6 +762,13 @@ export class HostAudioEngine {
     this.sourceNode = null;
 
     if (this.sinkAudioEl) {
+      if (this.activeAttachment) {
+        try {
+          this.activeAttachment.detach(this.sinkAudioEl);
+        } catch {
+          // Ignore detach errors during teardown.
+        }
+      }
       try {
         this.sinkAudioEl.pause();
       } catch {
@@ -562,6 +779,7 @@ export class HostAudioEngine {
       this.sinkAudioEl = null;
     }
 
+    this.activeAttachment = null;
     this.activeTrackId = null;
     this.activeTrack = null;
   }
@@ -574,6 +792,9 @@ export class HostAudioEngine {
     if (this.sinkAudioEl) {
       this.sinkAudioEl.muted = this.shouldUseDirectElementOutput() ? this.muted : true;
     }
+    for (const tone of this.activeTestTones) {
+      tone.el.muted = this.muted;
+    }
   }
 
   setMasterGain(value: number): void {
@@ -581,37 +802,130 @@ export class HostAudioEngine {
     if (this.masterGainNode) {
       this.masterGainNode.gain.value = this.muted ? 0 : this.masterGain;
     }
+    const elVolume = clampElementVolume(this.masterGain);
     if (this.sinkAudioEl) {
-      this.sinkAudioEl.volume = Math.min(1, Math.max(0, this.masterGain));
+      this.sinkAudioEl.volume = elVolume;
+    }
+    for (const tone of this.activeTestTones) {
+      tone.el.volume = elVolume;
     }
   }
 
+  private playHtmlElementTestTone(): void {
+    const createEl = this.deps.createAudioElement ?? (() => document.createElement("audio"));
+    const createUrl =
+      this.deps.createObjectURL ??
+      (typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+        ? (blob: Blob) => URL.createObjectURL(blob)
+        : null);
+    const revokeUrl =
+      this.deps.revokeObjectURL ??
+      (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function"
+        ? (url: string) => URL.revokeObjectURL(url)
+        : null);
+
+    if (!createUrl) {
+      return;
+    }
+
+    const blob = createTestToneWavBlob();
+    const url = createUrl(blob);
+    const audioEl = createEl() as HTMLAudioElementWithSinkId;
+
+    const entry: ActiveTestToneEntry = {
+      el: audioEl,
+      url,
+      cleanup: () => {
+        if (!this.activeTestTones.has(entry)) return;
+        this.activeTestTones.delete(entry);
+        try {
+          audioEl.pause();
+        } catch {
+          // Ignore pause errors.
+        }
+        try {
+          audioEl.src = "";
+        } catch {
+          // Ignore src reset errors.
+        }
+        if (typeof audioEl.remove === "function") {
+          audioEl.remove();
+        }
+        if (entry.url && revokeUrl) {
+          try {
+            revokeUrl(entry.url);
+          } catch {
+            // Ignore revoke errors.
+          }
+          entry.url = null;
+        }
+      },
+    };
+
+    audioEl.autoplay = true;
+    audioEl.muted = this.muted;
+    audioEl.volume = clampElementVolume(this.masterGain);
+    audioEl.playsInline = true;
+    if (typeof audioEl.setAttribute === "function") {
+      audioEl.setAttribute("playsinline", "true");
+    }
+    audioEl.src = url;
+    if (this.outputDeviceId && typeof audioEl.setSinkId === "function") {
+      void audioEl.setSinkId(this.outputDeviceId).catch(() => undefined);
+    }
+
+    if (typeof audioEl.addEventListener === "function") {
+      audioEl.addEventListener("ended", entry.cleanup, { once: true });
+      audioEl.addEventListener("error", entry.cleanup, { once: true });
+    }
+
+    this.activeTestTones.add(entry);
+    void Promise.resolve(audioEl.play()).catch(() => {
+      entry.cleanup();
+    });
+  }
+
   /**
-   * Plays a 440 Hz, -18 dBFS, 800 ms test tone through the master gain & analyser path
-   * (docs/TDD.md §2.4) so the host can verify laptop-to-PA routing before a speaker joins.
+   * Plays a 440 Hz, -18 dBFS, 800 ms test tone (docs/TDD.md §2.4) so the host can verify
+   * laptop-to-PA routing before a speaker joins.
+   *
+   * Uses an HTML `<audio>` PCM WAV Blob in Bypass / AudioContext-fallback mode so Windows
+   * Chrome WASAPI AudioContext errors never silence the test tone, and uses the Web Audio
+   * OscillatorNode when DSP is active & AudioContext is healthy (falling back automatically
+   * to `<audio>` if the oscillator fails).
    */
   playTestTone(): void {
-    if (!this.ctx || !this.masterGainNode) {
+    if (!this.initialized) {
       throw new Error("HostAudioEngine must be initialized before playing a test tone");
     }
 
-    const osc = this.ctx.createOscillator();
-    const toneGain = this.ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.value = 440;
-    // -18 dBFS ~= 10^(-18 / 20) ~= 0.1259
-    toneGain.gain.value = 0.1259;
+    if (this.shouldUseDirectElementOutput() || !this.ctx || !this.masterGainNode) {
+      this.playHtmlElementTestTone();
+      return;
+    }
 
-    osc.connect(toneGain);
-    toneGain.connect(this.masterGainNode);
+    try {
+      const osc = this.ctx.createOscillator();
+      const toneGain = this.ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = TEST_TONE_FREQ_HZ;
+      toneGain.gain.value = TEST_TONE_AMPLITUDE;
 
-    const now = this.ctx.currentTime;
-    osc.start(now);
-    osc.stop(now + 0.8);
-    osc.onended = () => {
-      safeDisconnect(osc);
-      safeDisconnect(toneGain);
-    };
+      osc.connect(toneGain);
+      toneGain.connect(this.masterGainNode);
+
+      const now = this.ctx.currentTime;
+      osc.start(now);
+      osc.stop(now + TEST_TONE_DURATION_SEC);
+      osc.onended = () => {
+        safeDisconnect(osc);
+        safeDisconnect(toneGain);
+      };
+    } catch {
+      this.audioContextErrored = true;
+      this.syncOutputRouting();
+      this.playHtmlElementTestTone();
+    }
   }
 
   private startMeterLoop(): void {
@@ -664,6 +978,10 @@ export class HostAudioEngine {
     this.stopMeterLoop();
     this.detachRemoteTrack();
 
+    for (const tone of Array.from(this.activeTestTones)) {
+      tone.cleanup();
+    }
+
     safeDisconnect(this.inputNode);
     safeDisconnect(this.hpfNode);
     safeDisconnect(this.compressorNode);
@@ -675,13 +993,20 @@ export class HostAudioEngine {
     this.compressorNode = null;
     this.masterGainNode = null;
     this.analyserNode = null;
+    this.analyserConnectedToDestination = false;
 
     if (this.ctx) {
       const ctx = this.ctx;
       this.ctx = null;
+      if (typeof ctx.removeEventListener === "function") {
+        ctx.removeEventListener("error", this.handleCtxError);
+        ctx.removeEventListener("statechange", this.handleCtxStateChange);
+      }
       await ctx.close().catch(() => undefined);
     }
 
+    this.initialized = false;
+    this.audioContextErrored = false;
     this.meterBuffer = null;
     this.onMeterCallback = null;
   }

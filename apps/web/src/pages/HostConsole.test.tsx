@@ -1553,4 +1553,72 @@ describe("HostConsole (T1.8)", () => {
     expect(approveButtons[0]!.disabled).toBe(false);
     expect(approveButtons[1]!.disabled).toBe(true);
   });
+
+  it("keeps host playback unmuted and uninterrupted if Enable Talkback times out or fails", async () => {
+    const api = createMockApiClient();
+    const fakeEngine = createFakeEngine();
+    const enableTalkback = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Timed out accessing Talkback microphone"));
+    const connectHostAudio = vi.fn().mockResolvedValue({
+      enableTalkback,
+      disconnect: vi.fn().mockResolvedValue(undefined),
+    });
+    const connectSocket = vi.fn(
+      (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
+        cbs.onStatusChange?.("connected");
+        return {
+          requestSnapshot: vi.fn(),
+          emitCut: vi.fn(),
+          emitHostLevel: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      }
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/host/${ROOM_ID}`]}>
+        <Routes>
+          <Route
+            path="/host/:roomId"
+            element={
+              <HostConsole
+                apiClient={api}
+                createEngine={() => fakeEngine.engine}
+                connectHostAudio={connectHostAudio}
+                connectSocket={connectSocket}
+              />
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Start Audio Engine/i })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Start Audio Engine/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Audio Ready")).toBeTruthy();
+    });
+
+    fakeEngine.setMuted.mockClear();
+    fakeEngine.ensurePlaybackActive.mockClear();
+
+    fireEvent.click(screen.getByTestId("toggle-talkback"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Timed out accessing Talkback microphone"
+      );
+    });
+
+    // Talkback toggle recovers cleanly AND host playback stays unmuted and active
+    expect(screen.getByTestId<HTMLButtonElement>("toggle-talkback").disabled).toBe(false);
+    expect(screen.queryByTestId("host-talkback-ptt")).toBeNull();
+    expect(fakeEngine.setTalkbackActive).toHaveBeenLastCalledWith(false);
+    expect(fakeEngine.setMuted).toHaveBeenLastCalledWith(false);
+    expect(fakeEngine.ensurePlaybackActive).toHaveBeenCalledTimes(1);
+  });
 });
