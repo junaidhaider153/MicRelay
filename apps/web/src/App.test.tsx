@@ -1,7 +1,8 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.js";
+import { ErrorBoundary } from "./components/ErrorBoundary.js";
 
 afterEach(() => {
   cleanup();
@@ -32,5 +33,59 @@ describe("App", () => {
 
     expect(screen.getByRole("heading", { name: /Projector Session Required/i })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: /Host a Room/i })).toBeNull();
+  });
+
+  it("renders the Neo-Brutalist 404 Not Found catch-all route with Back to Home and Join with Code", () => {
+    render(
+      <MemoryRouter initialEntries={["/this-route-does-not-exist"]}>
+        <App />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByRole("heading", { name: /We Couldn’t Find That Page/i })).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: /Back to Home/i }).length).toBeGreaterThan(0);
+
+    const codeInput = screen.getByLabelText<HTMLInputElement>(/6-Char Room Code/i);
+    const joinBtn = screen.getByRole<HTMLButtonElement>("button", { name: /Join Room/i });
+    expect(joinBtn.disabled).toBe(true);
+    fireEvent.change(codeInput, { target: { value: "k7m4p9" } });
+    expect(joinBtn.disabled).toBe(false);
+  });
+
+  it("renders the /privacy page reflecting MicRelay audio and retention contracts", () => {
+    render(
+      <MemoryRouter initialEntries={["/privacy"]}>
+        <App />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByRole("heading", { name: /How MicRelay Protects Your Room/i })).toBeTruthy();
+    expect(screen.getByText(/Mics Off Until Approved/i)).toBeTruthy();
+    expect(screen.getByText(/Zero Audio Storage/i)).toBeTruthy();
+    expect(screen.getByText(/Automatic Room Data Purge/i)).toBeTruthy();
+  });
+
+  it("renders Neo-Brutalist ErrorBoundary fallback with Reload and Back to Home recovery", () => {
+    const consoleErrSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    function Bomb(): never {
+      throw new Error("Simulated render crash");
+    }
+
+    try {
+      render(
+        <MemoryRouter initialEntries={["/"]}>
+          <ErrorBoundary>
+            <Bomb />
+          </ErrorBoundary>
+        </MemoryRouter>
+      );
+
+      expect(screen.getByRole("heading", { name: /Something Went Wrong/i })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /^Reload$/i })).toBeTruthy();
+      expect(screen.getByRole("link", { name: /Back to Home/i })).toBeTruthy();
+    } finally {
+      consoleErrSpy.mockRestore();
+    }
   });
 });

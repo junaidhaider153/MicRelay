@@ -1713,4 +1713,64 @@ describe("HostConsole (T1.8)", () => {
       consoleErrorSpy.mockRestore();
     }
   });
+
+  it("guards active-room BrandBar logo clicks with a leave confirmation modal, and hides dead queues/hygiene with single Create New Room + Back to Home when ended", async () => {
+    const api = createMockApiClient();
+    const connectSocket = vi.fn(
+      (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
+        cbs.onStatusChange?.("connected");
+        return {
+          requestSnapshot: vi.fn(),
+          emitCut: vi.fn(),
+          emitHostLevel: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      }
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/host/${ROOM_ID}`]}>
+        <Routes>
+          <Route path="/" element={<div data-testid="home-route-probe">HOME</div>} />
+          <Route
+            path="/host/:roomId"
+            element={<HostConsole apiClient={api} connectSocket={connectSocket} />}
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("BSCS Final Year Seminar")).toBeTruthy();
+    });
+
+    // Clicking MicRelay logo during an active room prompts confirmation instead of immediately leaving
+    fireEvent.click(screen.getByRole("link", { name: /MicRelay/i }));
+    expect(screen.getByRole("dialog", { name: /Confirm Leave Room/i })).toBeTruthy();
+    expect(screen.queryByTestId("home-route-probe")).toBeNull();
+
+    // Staying in room closes dialog cleanly
+    fireEvent.click(screen.getByRole("button", { name: /Stay in Room/i }));
+    expect(screen.queryByRole("dialog", { name: /Confirm Leave Room/i })).toBeNull();
+
+    // End the room -> single Create New Room + Back to Home, dead queues & hygiene hidden
+    fireEvent.click(screen.getByRole("button", { name: /^End Room$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Confirm End Room/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Room Ended" })).toBeTruthy();
+    });
+
+    expect(screen.getAllByRole("link", { name: /Create New Room/i })).toHaveLength(1);
+    expect(screen.getByRole("link", { name: /Back to Home/i })).toBeTruthy();
+    expect(screen.queryByText(/Voice Queue \(/i)).toBeNull();
+    expect(screen.queryByText(/Text Questions \(/i)).toBeNull();
+    expect(screen.queryByText(/Host Laptop Hygiene/i)).toBeNull();
+
+    // Clicking MicRelay logo AFTER room ended navigates straight to Home with no confirmation modal
+    fireEvent.click(screen.getByRole("link", { name: /MicRelay/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId("home-route-probe")).toBeTruthy();
+    });
+  });
 });

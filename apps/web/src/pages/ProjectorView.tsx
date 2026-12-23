@@ -1,8 +1,9 @@
 import type { RoomSnapshot } from "@micrelay/contracts";
 import { QRCodeSVG } from "qrcode.react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useParams } from "react-router";
+import { Link, useParams } from "react-router";
 import { BrandBar } from "../components/BrandBar.js";
+import { LoadingView } from "../components/LoadingView.js";
 import { ApiClientError, defaultApiClient, type ApiClient } from "../lib/apiClient.js";
 import { clearProjectorToken, resolveProjectorToken } from "../lib/session.js";
 import {
@@ -308,12 +309,15 @@ export function ProjectorView({
       <div className="flex h-dvh w-screen flex-col bg-cream text-ink">
         <BrandBar fullWidth />
         <main className="flex flex-1 flex-col items-center justify-center gap-4 px-8 text-center">
-          <div className="mr-card max-w-2xl p-8">
+          <div className="mr-card flex max-w-2xl flex-col items-center gap-4 p-8">
             <h1 className="mr-display text-4xl text-ink">Projector Session Required</h1>
-            <p className="mt-3 text-lg font-medium text-ink/80">
+            <p className="text-lg font-medium text-ink/80">
               {errorMessage ??
                 "Open the Projector View from the Host Console using its shareable Projector Link (#pt=...)."}
             </p>
+            <Link to="/" className="mr-btn mr-btn-electric px-5 py-2.5 text-sm no-underline">
+              Back to Home
+            </Link>
           </div>
         </main>
       </div>
@@ -331,14 +335,27 @@ export function ProjectorView({
           </span>
         </BrandBar>
         <main className="flex flex-1 flex-col items-center justify-center gap-6 px-10 text-center">
-          <div className="mr-card-ink max-w-3xl px-12 py-10">
+          <div className="mr-card-ink flex max-w-3xl flex-col items-center gap-4 px-12 py-10">
             <h1 className="mr-display text-5xl text-cream" dir="auto">
               {snapshot?.title ?? "MicRelay Session"}
             </h1>
-            <p className="mt-4 text-3xl font-bold text-skyCard">This room has ended</p>
+            <p className="text-3xl font-bold text-skyCard">This room has ended</p>
+            <Link to="/" className="mr-btn mr-btn-cream mt-2 px-5 py-2.5 text-sm no-underline">
+              Back to Home
+            </Link>
           </div>
         </main>
       </div>
+    );
+  }
+
+  if (!snapshot && !errorMessage) {
+    return (
+      <LoadingView
+        fullWidthBar
+        title="Loading Projector View…"
+        detail="Connecting to the auditorium display."
+      />
     );
   }
 

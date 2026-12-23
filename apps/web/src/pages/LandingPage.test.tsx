@@ -218,4 +218,36 @@ describe("LandingPage & 15-Second Solo Self-Test (T2.4)", () => {
       expect(screen.getByTestId("host-route-probe").textContent).toBe(`HOST:${ROOM_ID}`);
     });
   });
+
+  it("aligns Capabilities nav label, smooth-scrolls without cluttering URL hash, clears initial hash via replaceState, and links /privacy", () => {
+    const api = createMockApiClient();
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    window.history.replaceState(null, "", "/#host-room-card");
+
+    render(
+      <MemoryRouter initialEntries={["/#host-room-card"]}>
+        <Routes>
+          <Route path="/" element={<LandingPage apiClient={api} />} />
+          <Route path="/privacy" element={<div data-testid="privacy-route-probe">PRIVACY</div>} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    // Initial-load hash scrolls to target and settles address bar cleanly on `/`
+    expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+    expect(window.location.hash).toBe("");
+
+    // Nav label matches Capabilities section heading and scrolls cleanly without pushing #how-it-works
+    const capabilitiesLink = screen.getByRole("link", { name: /^Capabilities$/i });
+    expect(capabilitiesLink).toBeTruthy();
+    fireEvent.click(capabilitiesLink);
+    expect(scrollIntoViewMock).toHaveBeenCalledTimes(2);
+    expect(window.location.hash).toBe("");
+
+    // Footer links to /privacy
+    const privacyLink = screen.getByRole("link", { name: /^Privacy$/i });
+    expect(privacyLink.getAttribute("href")).toBe("/privacy");
+  });
 });

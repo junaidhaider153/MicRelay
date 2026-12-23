@@ -1,10 +1,11 @@
 import type { ActiveSpeaker, RoomSnapshot } from "@micrelay/contracts";
 import { QRCodeSVG } from "qrcode.react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { AudioMeter } from "../components/AudioMeter.js";
 import { BrandBar } from "../components/BrandBar.js";
 import { HoldToTalkButton } from "../components/HoldToTalkButton.js";
+import { LoadingView } from "../components/LoadingView.js";
 import { defaultApiClient, type ApiClient } from "../lib/apiClient.js";
 import { EMPTY_HOST_TELEMETRY, type HostAudioTelemetry } from "../lib/audioConstraints.js";
 import {
@@ -115,6 +116,7 @@ export function HostConsole({
   connectSocket = connectControlSocket,
   createWakeLock = createScreenWakeLockController,
 }: HostConsoleProps) {
+  const navigate = useNavigate();
   const { roomId = "" } = useParams<{ roomId: string }>();
   const [searchParams] = useSearchParams();
   const forceRelay = searchParams.get("forceRelay") === "1";
@@ -152,6 +154,7 @@ export function HostConsole({
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [showQrModal, setShowQrModal] = useState(false);
   const [confirmEndOpen, setConfirmEndOpen] = useState(false);
+  const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
   const [approvingRequestId, setApprovingRequestId] = useState<string | null>(null);
   const [endingRoom, setEndingRoom] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -287,6 +290,7 @@ export function HostConsole({
       setTelemetry({ ...EMPTY_HOST_TELEMETRY });
       setShowQrModal(false);
       setConfirmEndOpen(false);
+      setConfirmLeaveOpen(false);
     }
   }, []);
 
@@ -1124,6 +1128,15 @@ export function HostConsole({
     );
   }
 
+  if (!snapshot && !errorMessage) {
+    return (
+      <LoadingView
+        title="Loading Host Console…"
+        detail={`Syncing room ${roomId.slice(0, 8)}…`}
+      />
+    );
+  }
+
   const projectorUrl = session.projectorToken
     ? buildProjectorUrl(roomId, session.projectorToken)
     : null;
@@ -1141,9 +1154,16 @@ export function HostConsole({
   const approveDisabled =
     !audioReady || Boolean(activeSpeaker) || isRevoking || isEnded || approvingRequestId !== null;
 
+  const handleBrandLogoClick = (e: MouseEvent<HTMLAnchorElement>) => {
+    if (!isEnded) {
+      e.preventDefault();
+      setConfirmLeaveOpen(true);
+    }
+  };
+
   return (
     <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-cream text-ink">
-      <BrandBar>
+      <BrandBar onLogoClick={handleBrandLogoClick}>
         <div className="flex flex-wrap items-center gap-2">
           <span
             data-testid="socket-status"
@@ -1261,31 +1281,69 @@ export function HostConsole({
                 </button>
               </>
             )}
-
-            {isEnded && (
-              <Link to="/" className="mr-btn mr-btn-electric mr-btn-sm px-4 py-1.5 text-xs no-underline">
-                Create New Room
-              </Link>
-            )}
           </div>
         </header>
 
         {isEnded && (
           <section
             role="status"
-            className="mr-card-peach flex flex-wrap items-center justify-between gap-4 p-5"
+            className="mr-card-peach flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6"
           >
             <div>
-              <h2 className="mr-display text-2xl text-ink">Room Ended</h2>
+              <h2 className="mr-display text-2xl text-ink sm:text-3xl">Room Ended</h2>
               <p className="mt-1 text-sm font-medium text-ink/80">
                 All attendees have been disconnected and audio connections are closed. This room
                 cannot be reopened.
               </p>
             </div>
-            <Link to="/" className="mr-btn mr-btn-electric px-5 py-2.5 text-sm no-underline">
-              Create New Room
-            </Link>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Link
+                to="/#host-room-card"
+                className="mr-btn mr-btn-electric px-5 py-2.5 text-sm no-underline"
+              >
+                Create New Room
+              </Link>
+              <Link to="/" className="mr-btn mr-btn-cream px-5 py-2.5 text-sm no-underline">
+                Back to Home
+              </Link>
+            </div>
           </section>
+        )}
+
+        {confirmLeaveOpen && !isEnded && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm Leave Room"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink/75 p-4"
+          >
+            <div className="mr-card flex w-full max-w-md flex-col gap-4 !bg-cream p-6">
+              <h2 className="mr-display text-2xl text-ink">Leave Active Room?</h2>
+              <p className="text-sm font-medium text-ink/80">
+                Leaving the Host Console disconnects host audio playback on this device. Your room
+                will stay open until you end it, and your host session remains saved in this browser.
+              </p>
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmLeaveOpen(false)}
+                  className="mr-btn mr-btn-cream mr-btn-sm px-4 py-2 text-xs"
+                >
+                  Stay in Room
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmLeaveOpen(false);
+                    void navigate("/");
+                  }}
+                  className="mr-btn mr-btn-coral mr-btn-sm px-4 py-2 text-xs"
+                >
+                  Leave to Home
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         {!isEnded && showQrModal && inviteUrl && (
@@ -1773,8 +1831,9 @@ export function HostConsole({
           </section>
         )}
 
-        {/* Unified Moderation Queue (Split Voice & Text Columns) */}
-        <section className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        {/* Unified Moderation Queue (Split Voice & Text Columns — hidden once ended) */}
+        {!isEnded && (
+          <section className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           {/* Voice Queue */}
           <div className="mr-card flex flex-col gap-3 p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1959,9 +2018,11 @@ export function HostConsole({
             )}
           </div>
         </section>
+        )}
 
-        {/* Interactive Host Keep-Awake & Tab-Discard Checklist (T2.5, docs/UI_SPEC.md & TDD §2.4) */}
-        <footer className="rounded-[20px] border-[2.5px] border-ink bg-white px-4 py-3 text-xs text-ink shadow-[4px_4px_0_#1a1a1a]">
+        {/* Interactive Host Keep-Awake & Tab-Discard Checklist (T2.5, docs/UI_SPEC.md & TDD §2.4 — hidden once ended) */}
+        {!isEnded && (
+          <footer className="rounded-[20px] border-[2.5px] border-ink bg-white px-4 py-3 text-xs text-ink shadow-[4px_4px_0_#1a1a1a]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-3">
               <span className="font-extrabold text-ink">Host Laptop Hygiene</span>
@@ -2005,7 +2066,8 @@ export function HostConsole({
               ))}
             </ul>
           )}
-        </footer>
+          </footer>
+        )}
       </main>
     </div>
   );

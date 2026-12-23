@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   buildHostRecoveryUrl,
   buildProjectorUrl,
+  clearInviteToken,
   clearParticipantSession,
   clearProjectorToken,
   consumeInviteTokenFromHash,
+  inviteStorageKey,
   loadHostSession,
   loadParticipantSession,
   parseHashParam,
@@ -17,11 +19,13 @@ import {
 describe("session storage & URL-fragment recovery", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    window.sessionStorage.clear();
     window.history.replaceState(null, "", "/");
   });
 
   afterEach(() => {
     window.localStorage.clear();
+    window.sessionStorage.clear();
     window.history.replaceState(null, "", "/");
   });
 
@@ -89,13 +93,19 @@ describe("session storage & URL-fragment recovery", () => {
     expect(loadParticipantSession("room-p1")).toBeNull();
   });
 
-  it("extracts #t= invite token from hash and strips the fragment immediately", () => {
-    window.history.replaceState(null, "", "/join/K7M4P9#t=invite-secret-123");
-    const token = consumeInviteTokenFromHash();
+  it("extracts #t= invite token from hash, persists to sessionStorage by code across refresh, strips fragment, and clears cleanly", () => {
+    window.history.replaceState(null, "", "/join/k7m4p9#t=invite-secret-123");
+    const token = consumeInviteTokenFromHash("k7m4p9");
     expect(token).toBe("invite-secret-123");
     expect(window.location.hash).toBe("");
-    expect(window.location.pathname).toBe("/join/K7M4P9");
-    expect(consumeInviteTokenFromHash()).toBeNull();
+    expect(window.location.pathname).toBe("/join/k7m4p9");
+    expect(window.sessionStorage.getItem(inviteStorageKey("K7M4P9"))).toBe("invite-secret-123");
+
+    // Simulated refresh before clicking Join (hash is empty) still retains the invite token
+    expect(consumeInviteTokenFromHash("K7M4P9")).toBe("invite-secret-123");
+
+    clearInviteToken("k7m4p9");
+    expect(consumeInviteTokenFromHash("K7M4P9")).toBeNull();
   });
 
   it("extracts #pt= projector token into sessionStorage, strips hash, reloads from sessionStorage, and clears cleanly", () => {

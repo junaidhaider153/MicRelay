@@ -30,6 +30,47 @@ export function projectorStorageKey(roomId: string): string {
   return `micrelay:projector:${roomId}`;
 }
 
+export function inviteStorageKey(publicCode: string): string {
+  return `micrelay:invite:${publicCode.trim().toUpperCase()}`;
+}
+
+export function parseHashParam(hash: string, key: string): string | null {
+  const clean = hash.startsWith("#") ? hash.slice(1) : hash;
+  if (!clean) return null;
+  const params = new URLSearchParams(clean);
+  const value = params.get(key);
+  return value && value.trim().length > 0 ? value.trim() : null;
+}
+
+function stripHashFromAddressBar(): void {
+  if (typeof window === "undefined" || !window.location.hash) {
+    return;
+  }
+  try {
+    const cleanUrl = `${window.location.pathname}${window.location.search}`;
+    window.history.replaceState(null, "", cleanUrl);
+  } catch {
+    // Ignore history API restrictions in embedded environments.
+  }
+}
+
+/**
+ * Strips capability-token fragments (`#t=`, `#ht=`, `#pt=`) from the address bar
+ * without disturbing pathname or query params (e.g. `?forceRelay=1&diag=1`).
+ */
+export function stripSensitiveHashFragment(): void {
+  if (typeof window === "undefined" || !window.location.hash) {
+    return;
+  }
+  const clean = window.location.hash.startsWith("#")
+    ? window.location.hash.slice(1)
+    : window.location.hash;
+  const params = new URLSearchParams(clean);
+  if (params.has("t") || params.has("ht") || params.has("pt")) {
+    stripHashFromAddressBar();
+  }
+}
+
 export function saveHostSession(roomId: string, session: StoredHostSession): void {
   try {
     window.localStorage.setItem(hostStorageKey(roomId), JSON.stringify(session));
@@ -59,17 +100,10 @@ export function loadHostSession(roomId: string): StoredHostSession | null {
   }
 }
 
-export function parseHashParam(hash: string, key: string): string | null {
-  const clean = hash.startsWith("#") ? hash.slice(1) : hash;
-  if (!clean) return null;
-  const params = new URLSearchParams(clean);
-  const value = params.get(key);
-  return value && value.trim().length > 0 ? value.trim() : null;
-}
-
 /**
  * Ingests `#ht=<hostToken>` (and optional `#pt=<projectorToken>`) from the current URL fragment,
- * persists it to `localStorage`, strips the hash from the browser URL, and returns the session.
+ * persists it to `localStorage`, strips any sensitive hash fragment from the browser URL, and
+ * returns the session.
  */
 export function resolveHostSession(roomId: string): StoredHostSession | null {
   const existing = loadHostSession(roomId);
@@ -79,6 +113,7 @@ export function resolveHostSession(roomId: string): StoredHostSession | null {
 
   const hashHostToken = parseHashParam(window.location.hash, "ht");
   const hashProjectorToken = parseHashParam(window.location.hash, "pt");
+  stripSensitiveHashFragment();
 
   if (hashHostToken) {
     const merged: StoredHostSession = {
@@ -87,14 +122,6 @@ export function resolveHostSession(roomId: string): StoredHostSession | null {
       ...(hashProjectorToken ? { projectorToken: hashProjectorToken } : {}),
     };
     saveHostSession(roomId, merged);
-
-    // Strip fragment from address bar so the token does not linger in history/screenshots.
-    try {
-      const cleanUrl = `${window.location.pathname}${window.location.search}`;
-      window.history.replaceState(null, "", cleanUrl);
-    } catch {
-      // Ignore history API restrictions in embedded environments.
-    }
     return merged;
   }
 
@@ -163,17 +190,13 @@ export function resolveProjectorToken(roomId: string): string | null {
   }
 
   const hashToken = parseHashParam(window.location.hash, "pt");
+  stripSensitiveHashFragment();
+
   if (hashToken) {
     try {
       window.sessionStorage.setItem(projectorStorageKey(roomId), hashToken);
     } catch {
       // Ignore sessionStorage restrictions.
-    }
-    try {
-      const cleanUrl = `${window.location.pathname}${window.location.search}`;
-      window.history.replaceState(null, "", cleanUrl);
-    } catch {
-      // Ignore history API restrictions.
     }
     return hashToken;
   }
@@ -195,22 +218,49 @@ export function clearProjectorToken(roomId: string): void {
 }
 
 /**
- * Extracts `#t=<inviteToken>` from the current URL fragment and immediately strips
- * the hash from the browser URL so the invite token does not linger in history/screenshots.
+ * Extracts `#t=<inviteToken>` from the current URL fragment, persists it to `sessionStorage`
+ * keyed by normalized room code (so refreshing `/join/:code` before clicking Join still retains
+ * the invite token), and immediately strips the hash from the browser URL.
  */
-export function consumeInviteTokenFromHash(): string | null {
+export function consumeInviteTokenFromHash(publicCode?: string): string | null {
   if (typeof window === "undefined") {
     return null;
   }
-  const token = parseHashParam(window.location.hash, "t");
-  if (!token) {
-    return null;
+  const normalizedCode = publicCode?.trim().toUpperCase() ?? "";
+  const hashToken = parseHashParam(window.location.hash, "t");
+  stripSensitiveHashFragment();
+
+  if (hashToken) {
+    if (normalizedCode) {
+      try {
+        window.sessionStorage.setItem(inviteStorageKey(normalizedCode), hashToken);
+      } catch {
+        // Ignore sessionStorage restrictions.
+      }
+    }
+    return hashToken;
+  }
+
+  if (normalizedCode) {
+    try {
+      const stored = window.sessionStorage.getItem(inviteStorageKey(normalizedCode));
+      return stored && stored.trim().length > 0 ? stored.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+export function clearInviteToken(publicCode: string): void {
+  const normalizedCode = publicCode.trim().toUpperCase();
+  if (!normalizedCode || typeof window === "undefined") {
+    return;
   }
   try {
-    const cleanUrl = `${window.location.pathname}${window.location.search}`;
-    window.history.replaceState(null, "", cleanUrl);
+    window.sessionStorage.removeItem(inviteStorageKey(normalizedCode));
   } catch {
-    // Ignore history API restrictions.
+    // Ignore.
   }
-  return token;
 }

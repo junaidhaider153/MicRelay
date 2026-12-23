@@ -6,9 +6,10 @@ import {
   type SessionEndReason,
 } from "@micrelay/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useParams, useSearchParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 import { BrandBar } from "../components/BrandBar.js";
 import { HoldToTalkButton } from "../components/HoldToTalkButton.js";
+import { LoadingView } from "../components/LoadingView.js";
 import { ApiClientError, defaultApiClient, type ApiClient } from "../lib/apiClient.js";
 import type { IceDiagnostics } from "../lib/audioConstraints.js";
 import {
@@ -21,6 +22,7 @@ import {
   type SpeakerRoomConnection,
 } from "../lib/livekitClient.js";
 import {
+  clearInviteToken,
   clearParticipantSession,
   consumeInviteTokenFromHash,
   loadParticipantSession,
@@ -133,9 +135,12 @@ export function JoinRoom({
   const forceRelay = searchParams.get("forceRelay") === "1";
   const diagEnabled = forceRelay || searchParams.get("diag") === "1";
 
-  // Consume `#t=<inviteToken>` once on mount and strip the fragment from the URL immediately
-  // (preserving any `?forceRelay=1` / `?diag=1` query params cleanly).
-  const inviteTokenRef = useRef<string | null>(consumeInviteTokenFromHash());
+  // Consume `#t=<inviteToken>` once on mount, persist to sessionStorage (keyed by room code)
+  // so refreshing before clicking Join retains it, and strip the fragment from the URL immediately.
+  const [initialInviteToken] = useState<string | null>(() =>
+    consumeInviteTokenFromHash(normalizedCode)
+  );
+  const inviteTokenRef = useRef<string | null>(initialInviteToken);
 
   const [roomInfo, setRoomInfo] = useState<RoomLookupResponse | null>(null);
   const [roomEnded, setRoomEnded] = useState(false);
@@ -403,6 +408,9 @@ export function JoinRoom({
   const handleTerminalRoomEnd = useCallback(
     (targetRoomId: string) => {
       clearParticipantSession(targetRoomId);
+      if (normalizedCode) {
+        clearInviteToken(normalizedCode);
+      }
       void teardownListenerMedia();
       void teardownSpeakerMedia();
       const sock = socketRef.current;
@@ -423,7 +431,7 @@ export function JoinRoom({
         );
       }
     },
-    [teardownListenerMedia, teardownSpeakerMedia]
+    [normalizedCode, teardownListenerMedia, teardownSpeakerMedia]
   );
 
   // Countdown tick whenever this participant is approved or armed.
@@ -784,6 +792,7 @@ export function JoinRoom({
         displayName: trimmedName,
       };
       saveParticipantSession(roomInfo.roomId, stored);
+      clearInviteToken(roomInfo.publicCode);
       setParticipant(stored);
       setSnapshot(joined.snapshot);
     } catch (err) {
@@ -1114,16 +1123,10 @@ export function JoinRoom({
 
   if (loadingRoom) {
     return (
-      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-cream text-ink">
-        <BrandBar />
-        <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-4 px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))]">
-          <section className="mr-card p-6 text-center">
-            <p className="font-mono text-sm font-bold text-ink/75">
-              Loading room {normalizedCode}…
-            </p>
-          </section>
-        </main>
-      </div>
+      <LoadingView
+        title="Loading Room…"
+        detail={`Loading room ${normalizedCode}…`}
+      />
     );
   }
 
@@ -1132,11 +1135,16 @@ export function JoinRoom({
       <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-cream text-ink">
         <BrandBar linkHome />
         <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-4 px-4 py-6 pb-[max(2rem,env(safe-area-inset-bottom))]">
-          <section className="mr-card-peach flex flex-col gap-2 p-6">
+          <section className="mr-card-peach flex flex-col gap-3 p-6">
             <h1 className="mr-display text-3xl text-ink">Room Not Found</h1>
             <p className="text-sm font-medium text-ink/80">
               {errorMessage ?? `Could not find room code ${normalizedCode}.`}
             </p>
+            <div className="pt-1">
+              <Link to="/" className="mr-btn mr-btn-electric mr-btn-sm px-4 py-2 text-xs no-underline">
+                Back to Home
+              </Link>
+            </div>
           </section>
         </main>
       </div>
@@ -1156,12 +1164,15 @@ export function JoinRoom({
           <h1 className="mr-display text-3xl text-ink" dir="auto">
             {snapshot?.title ?? roomInfo.title}
           </h1>
-          <section className="mr-card-peach p-6">
+          <section className="mr-card-peach flex flex-col items-center gap-3 p-6">
             <h2 className="mr-display text-2xl text-ink">This room has ended</h2>
-            <p className="mt-2 text-sm font-medium text-ink/80">
+            <p className="text-sm font-medium text-ink/80">
               The host has closed this session. All microphone and room connections have been shut
               down.
             </p>
+            <Link to="/" className="mr-btn mr-btn-cream mr-btn-sm mt-1 px-4 py-2 text-xs no-underline">
+              Back to Home
+            </Link>
           </section>
         </main>
       </div>

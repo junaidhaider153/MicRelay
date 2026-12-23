@@ -1,6 +1,6 @@
 import { LIMITS } from "@micrelay/contracts";
-import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { Link, useLocation, useNavigate } from "react-router";
 import { BrandBar } from "../components/BrandBar.js";
 import { defaultApiClient, type ApiClient } from "../lib/apiClient.js";
 import { saveHostSession } from "../lib/session.js";
@@ -49,8 +49,27 @@ export function normalizeJoinCode(raw: string): string {
   return raw.replace(/[\s-]+/g, "").toUpperCase();
 }
 
+function getScrollBehavior(): ScrollBehavior {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  ) {
+    return "auto";
+  }
+  return "smooth";
+}
+
+function scrollToSectionById(id: string): void {
+  const el = document.getElementById(id);
+  if (el && typeof el.scrollIntoView === "function") {
+    el.scrollIntoView({ behavior: getScrollBehavior(), block: "start" });
+  }
+}
+
 export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) {
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [title, setTitle] = useState("");
   const [maxSlotSeconds, setMaxSlotSeconds] = useState(60);
@@ -74,6 +93,42 @@ export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) 
       mountedRef.current = false;
     };
   }, []);
+
+  // Support direct hash URLs on initial load (e.g. /#host-room-card from Create New Room)
+  // and immediately settle the address bar cleanly on `/` via replaceState.
+  useEffect(() => {
+    const rawHash = location.hash || (typeof window !== "undefined" ? window.location.hash : "");
+    if (!rawHash) return;
+    const targetId = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
+    if (targetId) {
+      scrollToSectionById(targetId);
+    }
+    if (typeof window !== "undefined" && window.location.hash) {
+      try {
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${window.location.search}`
+        );
+      } catch {
+        // Ignore history API restrictions in embedded environments.
+      }
+    }
+  }, [location.hash]);
+
+  const handleSectionAnchorClick = (id: string) => (e: MouseEvent<HTMLAnchorElement>) => {
+    e.preventDefault();
+    scrollToSectionById(id);
+  };
+
+  const handleLogoClick = (e: MouseEvent<HTMLAnchorElement>) => {
+    if (location.pathname === "/") {
+      e.preventDefault();
+      if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+        window.scrollTo({ top: 0, behavior: getScrollBehavior() });
+      }
+    }
+  };
 
   // Close Self-Test modal cleanly on Escape; strictly clean up listener on close or unmount.
   useEffect(() => {
@@ -145,28 +200,45 @@ export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) 
   return (
     <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-cream text-ink">
       {/* 1. Sticky Neo-Brutalist Navigation Bar */}
-      <BrandBar>
+      <BrandBar onLogoClick={handleLogoClick}>
         <nav
           aria-label="Primary"
           className="hidden items-center gap-6 text-xs font-extrabold uppercase tracking-wider text-ink lg:flex"
         >
-          <a href="#how-it-works" className="decoration-2 underline-offset-4 hover:underline">
+          <a
+            href="#how-it-works"
+            onClick={handleSectionAnchorClick("how-it-works")}
+            className="decoration-2 underline-offset-4 hover:underline"
+          >
             How It Works
           </a>
-          <a href="#features" className="decoration-2 underline-offset-4 hover:underline">
-            Features
+          <a
+            href="#features"
+            onClick={handleSectionAnchorClick("features")}
+            className="decoration-2 underline-offset-4 hover:underline"
+          >
+            Capabilities
           </a>
-          <a href="#live-demo" className="decoration-2 underline-offset-4 hover:underline">
+          <a
+            href="#live-demo"
+            onClick={handleSectionAnchorClick("live-demo")}
+            className="decoration-2 underline-offset-4 hover:underline"
+          >
             Live Demo
           </a>
-          <a href="#use-cases" className="decoration-2 underline-offset-4 hover:underline">
+          <a
+            href="#use-cases"
+            onClick={handleSectionAnchorClick("use-cases")}
+            className="decoration-2 underline-offset-4 hover:underline"
+          >
             Use Cases
           </a>
         </nav>
 
         <div className="flex flex-wrap items-center gap-2.5">
           <a
-            href="#live-demo"
+            href="#host-room-card"
+            onClick={handleSectionAnchorClick("host-room-card")}
             className="mr-btn mr-btn-electric mr-btn-sm min-h-9 px-3.5 py-1.5 text-xs no-underline"
           >
             Host a Room
@@ -218,12 +290,14 @@ export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) 
               <div className="flex flex-wrap items-center gap-3.5">
                 <a
                   href="#host-room-card"
+                  onClick={handleSectionAnchorClick("host-room-card")}
                   className="mr-btn mr-btn-electric min-h-12 px-6 py-3 text-sm no-underline sm:text-base"
                 >
                   Create Room &amp; Open Host Console
                 </a>
                 <a
                   href="#join-code-card"
+                  onClick={handleSectionAnchorClick("join-code-card")}
                   className="mr-btn mr-btn-peach min-h-12 px-6 py-3 text-sm no-underline sm:text-base"
                 >
                   Join with Code
@@ -345,7 +419,7 @@ export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) 
         {/* 4. Interactive Action Cards Section */}
         <section
           id="live-demo"
-          className="mx-auto w-full max-w-5xl px-4 py-10 sm:px-6 sm:py-14"
+          className="mx-auto w-full max-w-5xl scroll-mt-24 px-4 py-10 sm:px-6 sm:py-14"
         >
           {error && !selfTestOpen && (
             <div
@@ -361,7 +435,7 @@ export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) 
             <form
               id="host-room-card"
               onSubmit={handleCreateRoom}
-              className="mr-card flex flex-col justify-between gap-5 p-6 sm:p-7 lg:col-span-6"
+              className="mr-card flex scroll-mt-24 flex-col justify-between gap-5 p-6 sm:p-7 lg:col-span-6"
             >
               <div className="flex flex-col gap-4">
                 <div>
@@ -440,7 +514,7 @@ export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) 
               <form
                 id="join-code-card"
                 onSubmit={handleJoinCode}
-                className="mr-card-peach flex flex-col gap-4 p-6 sm:p-7"
+                className="mr-card-peach flex scroll-mt-24 flex-col gap-4 p-6 sm:p-7"
               >
                 <div>
                   <h2 className="mr-display text-3xl text-ink sm:text-4xl">Join with Code</h2>
@@ -526,7 +600,10 @@ export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) 
         </section>
 
         {/* 5. How MicRelay Works (Signal Flow) */}
-        <section id="how-it-works" className="mx-auto w-full max-w-5xl px-4 pb-12 sm:px-6 sm:pb-14">
+        <section
+          id="how-it-works"
+          className="mx-auto w-full max-w-5xl scroll-mt-24 px-4 pb-12 sm:px-6 sm:pb-14"
+        >
           <div className="mb-5">
             <span className="mr-pill mr-pill-coral font-mono text-[11px] uppercase tracking-widest">
               Signal Flow
@@ -567,7 +644,10 @@ export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) 
         </section>
 
         {/* 6. Capabilities Bento Grid */}
-        <section id="features" className="mx-auto w-full max-w-5xl px-4 pb-12 sm:px-6 sm:pb-14">
+        <section
+          id="features"
+          className="mx-auto w-full max-w-5xl scroll-mt-24 px-4 pb-12 sm:px-6 sm:pb-14"
+        >
           <div className="mb-5">
             <span className="mr-pill mr-pill-sky font-mono text-[11px] uppercase tracking-widest">
               Built for Live Rooms
@@ -637,7 +717,10 @@ export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) 
         </section>
 
         {/* 7. Use Cases */}
-        <section id="use-cases" className="mx-auto w-full max-w-5xl px-4 pb-12 sm:px-6 sm:pb-14">
+        <section
+          id="use-cases"
+          className="mx-auto w-full max-w-5xl scroll-mt-24 px-4 pb-12 sm:px-6 sm:pb-14"
+        >
           <div className="mb-5">
             <span className="mr-pill mr-pill-peach font-mono text-[11px] uppercase tracking-widest">
               Where It Shines
@@ -696,6 +779,7 @@ export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) 
             </div>
             <a
               href="#host-room-card"
+              onClick={handleSectionAnchorClick("host-room-card")}
               className="mr-btn mr-btn-electric min-h-12 whitespace-nowrap px-7 py-3.5 text-sm no-underline sm:text-base"
             >
               Host a Room Now
@@ -725,9 +809,17 @@ export function LandingPage({ apiClient = defaultApiClient }: LandingPageProps) 
             </span>
             <span className="mr-display text-xl text-ink">MicRelay</span>
           </div>
-          <p className="text-center font-mono text-xs font-medium text-ink/75 sm:text-right">
-            Host-moderated · Push-to-Talk · Zero-install browser audience microphone
-          </p>
+          <div className="flex flex-wrap items-center justify-center gap-4 text-center sm:justify-end sm:text-right">
+            <p className="font-mono text-xs font-medium text-ink/75">
+              Host-moderated · Push-to-Talk · Zero-install browser audience microphone
+            </p>
+            <Link
+              to="/privacy"
+              className="font-mono text-xs font-extrabold uppercase tracking-wider text-ink underline decoration-2 underline-offset-4"
+            >
+              Privacy
+            </Link>
+          </div>
         </div>
       </footer>
 
