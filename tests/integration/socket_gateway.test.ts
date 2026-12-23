@@ -580,6 +580,8 @@ describe("SocketGateway (T1.3)", () => {
     });
 
     // 1. Alice raises hand -> Alice gets voiceRank=1; Bob & Carol (not queued) receive ZERO queue frames; Projector gets totalVoiceQueued=1
+    const alicePos1Promise = waitForEvent<unknown>(aliceSocket, ServerToClientEvents.QUEUE_POSITION);
+    const projPos1Promise = waitForEvent<unknown>(projSocket, ServerToClientEvents.QUEUE_POSITION);
     const aliceReqRes = await request(server.app)
       .post(`/api/v1/rooms/${room.roomId}/requests`)
       .set("Authorization", `Bearer ${alice.participantToken}`)
@@ -587,7 +589,8 @@ describe("SocketGateway (T1.3)", () => {
     expect(aliceReqRes.status).toBe(201);
     const aliceReqId = (aliceReqRes.body as { request: { id: string } }).request.id;
 
-    await new Promise((r) => setTimeout(r, 120));
+    await Promise.all([alicePos1Promise, projPos1Promise]);
+    await new Promise((r) => setTimeout(r, 80));
 
     expect(leakedFullQueueEvents).toHaveLength(0);
     expect(alicePositions).toHaveLength(1);
@@ -600,6 +603,8 @@ describe("SocketGateway (T1.3)", () => {
 
     // 2. Bob raises hand BEHIND Alice -> Bob gets voiceRank=2, Alice MUST NOT receive a duplicate frame
     //    because totalVoiceQueued is excluded from attendee change-detection digest!
+    const bobPos1Promise = waitForEvent<unknown>(bobSocket, ServerToClientEvents.QUEUE_POSITION);
+    const projPos2Promise = waitForEvent<unknown>(projSocket, ServerToClientEvents.QUEUE_POSITION);
     const bobReqRes = await request(server.app)
       .post(`/api/v1/rooms/${room.roomId}/requests`)
       .set("Authorization", `Bearer ${bob.participantToken}`)
@@ -607,7 +612,8 @@ describe("SocketGateway (T1.3)", () => {
     expect(bobReqRes.status).toBe(201);
     const bobReqId = (bobReqRes.body as { request: { id: string } }).request.id;
 
-    await new Promise((r) => setTimeout(r, 120));
+    await Promise.all([bobPos1Promise, projPos2Promise]);
+    await new Promise((r) => setTimeout(r, 80));
 
     expect(alicePositions).toHaveLength(1); // Still 1 — zero flood when people join behind Alice!
     expect(bobPositions).toHaveLength(1);
@@ -617,12 +623,16 @@ describe("SocketGateway (T1.3)", () => {
     expect(projPositions.at(-1)?.totalVoiceQueued).toBe(2);
 
     // 3. Alice cancels -> Alice transitions cleanly to voiceRank=0 / myRequests=[], Bob moves up to voiceRank=1
+    const alicePos2Promise = waitForEvent<unknown>(aliceSocket, ServerToClientEvents.QUEUE_POSITION);
+    const bobPos2Promise = waitForEvent<unknown>(bobSocket, ServerToClientEvents.QUEUE_POSITION);
+    const projPos3Promise = waitForEvent<unknown>(projSocket, ServerToClientEvents.QUEUE_POSITION);
     const cancelRes = await request(server.app)
       .delete(`/api/v1/rooms/${room.roomId}/requests/${aliceReqId}`)
       .set("Authorization", `Bearer ${alice.participantToken}`);
     expect(cancelRes.status).toBe(200);
 
-    await new Promise((r) => setTimeout(r, 120));
+    await Promise.all([alicePos2Promise, bobPos2Promise, projPos3Promise]);
+    await new Promise((r) => setTimeout(r, 80));
 
     expect(alicePositions.at(-1)?.voiceRank).toBe(0);
     expect(alicePositions.at(-1)?.myRequests).toEqual([]);
@@ -633,11 +643,13 @@ describe("SocketGateway (T1.3)", () => {
     // 4. Coalescing + monotonicity: rapid calls (v50, v51, stale v49) collapse into a SINGLE host frame at v51
     const hostCountBefore = hostQueueFrames.length;
     const sampleQueue = hostQueueFrames.at(-1)?.queue ?? [];
+    const coalescedHostPromise = waitForEvent<unknown>(hostSocket, ServerToClientEvents.QUEUE_UPDATED);
     server.socketGateway?.emitQueueUpdated(room.roomId, 50, sampleQueue as never);
     server.socketGateway?.emitQueueUpdated(room.roomId, 51, sampleQueue as never);
     server.socketGateway?.emitQueueUpdated(room.roomId, 49, []); // Stale out-of-order call must NOT overwrite v51!
 
-    await new Promise((r) => setTimeout(r, 120));
+    await coalescedHostPromise;
+    await new Promise((r) => setTimeout(r, 100));
 
     expect(hostQueueFrames.length - hostCountBefore).toBe(1);
     expect(hostQueueFrames.at(-1)?.roomStateVersion).toBe(51);

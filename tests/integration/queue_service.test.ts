@@ -362,7 +362,23 @@ describe("QueueService, REST routes & Socket.IO queue events (T1.4)", () => {
       .set("Authorization", `Bearer ${room.hostToken}`)
       .send({ requestId: textItem.id });
 
-    const queueUpdatedPromise = waitForEvent<unknown>(hostSocket, ServerToClientEvents.QUEUE_UPDATED);
+    // Wait for a coalesced queue:updated reflecting textItem's removal (ignoring any prior
+    // in-flight coalesced frame still draining from ownCancel moments earlier on fast CI runners).
+    const queueUpdatedPromise = new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        hostSocket.off(ServerToClientEvents.QUEUE_UPDATED, onQueue);
+        reject(new Error("Timed out waiting for post-complete queue:updated"));
+      }, 3000);
+      const onQueue = (payload: unknown) => {
+        const parsed = QueueUpdatedPayloadSchema.parse(payload);
+        if (!parsed.queue.some((q) => q.id === textItem.id)) {
+          clearTimeout(timer);
+          hostSocket.off(ServerToClientEvents.QUEUE_UPDATED, onQueue);
+          resolve(payload);
+        }
+      };
+      hostSocket.on(ServerToClientEvents.QUEUE_UPDATED, onQueue);
+    });
     const spotlightClearedPromise = waitForEvent<unknown>(
       hostSocket,
       ServerToClientEvents.SPOTLIGHT_UPDATED

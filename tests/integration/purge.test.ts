@@ -216,9 +216,12 @@ describe("Expired-room data retention purge job (MR-09 / T4.2)", () => {
 
     // Advance virtual clock past second room's expiry and let scheduled interval purge it
     clockMs += 60_000;
-    await new Promise((resolve) => setTimeout(resolve, 260));
-
-    expect(await db.prisma.room.findUnique({ where: { id: expiresLater.roomId } })).toBeNull();
+    await vi.waitFor(
+      async () => {
+        expect(await db.prisma.room.findUnique({ where: { id: expiresLater.roomId } })).toBeNull();
+      },
+      { timeout: 2_000, interval: 40 }
+    );
     expect(onRoomPurged).toHaveBeenCalledWith(expiredAtBoot.roomId);
     expect(onRoomPurged).toHaveBeenCalledWith(expiresLater.roomId);
 
