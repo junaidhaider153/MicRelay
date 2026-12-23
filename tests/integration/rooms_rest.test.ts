@@ -16,8 +16,10 @@ import { loadRoomPolicy, type RoomPolicy } from "../../apps/api/src/config/polic
 import { createDatabase, type DatabaseHandle } from "../../apps/api/src/db/prisma.js";
 import { createLogger } from "../../apps/api/src/lib/logger.js";
 import { AuthService } from "../../apps/api/src/services/authService.js";
+import { RoomService } from "../../apps/api/src/services/roomService.js";
 import {
   MediaServiceError,
+  listenerMediaIdentity,
   type IMediaService,
 } from "../../apps/api/src/services/media/MediaService.js";
 
@@ -667,5 +669,131 @@ describe("Room lifecycle, auth, and rate-limit REST API (T1.2)", () => {
       .set("Authorization", `Bearer ${paGuest.participantToken}`);
     expect(disabledRes.status).toBe(429);
     expect(disabledRes.body).toMatchObject({ error: { code: "RATE_LIMITED" } });
+  });
+
+  it("enforces remote listener cap against live connected listeners past 900s token expiry and across restarts (MS-05)", async () => {
+    let clockMs = Date.now();
+    const authService = new AuthService({
+      sessionJwtSecret: TEST_JWT_SECRET,
+      inviteHmacSecret: TEST_HMAC_SECRET,
+      hostSessionTtlHours: basePolicy.auth.host_session_ttl_hours,
+      projectorSessionTtlHours: basePolicy.auth.projector_session_ttl_hours,
+      participantSessionTtlHours: basePolicy.auth.participant_session_ttl_hours,
+    });
+
+    // --- Part A: Fallback mode (no listListenerIdentities) must NOT drop slots at 900s token expiry ---
+    const fallbackMedia = createMockMediaService();
+    fallbackMedia.createListenerReceiveToken.mockImplementation(() =>
+      Promise.resolve({
+        livekitUrl: "wss://demo.livekit.cloud",
+        token: "mock-listener-jwt",
+        expiresAt: new Date(clockMs + 900_000).toISOString(),
+      })
+    );
+    const fallbackRoomService = new RoomService({
+      prisma: db.prisma,
+      authService,
+      mediaService: fallbackMedia.service,
+      policy: basePolicy,
+      publicAppUrl: "https://micrelay.example",
+      maxRemoteListenersPerRoom: 2,
+      nowMs: () => clockMs,
+    });
+
+    const roomA = await fallbackRoomService.createRoom({ title: "Fallback Cap Hall", maxSlotSeconds: 60 });
+    const a1 = await fallbackRoomService.joinRoom(roomA.roomId, { publicCode: roomA.publicCode, displayName: "A1" });
+    const a2 = await fallbackRoomService.joinRoom(roomA.roomId, { publicCode: roomA.publicCode, displayName: "A2" });
+    const a3 = await fallbackRoomService.joinRoom(roomA.roomId, { publicCode: roomA.publicCode, displayName: "A3" });
+
+    await fallbackRoomService.issueListenerMediaToken(roomA.roomId, a1.participantId);
+    await fallbackRoomService.issueListenerMediaToken(roomA.roomId, a2.participantId);
+
+    // Advance clock +20 minutes (past 900s token TTL) -> listeners remain connected, so a3 MUST be blocked!
+    clockMs += 20 * 60_000;
+    await expect(
+      fallbackRoomService.issueListenerMediaToken(roomA.roomId, a3.participantId)
+    ).rejects.toMatchObject({ httpStatus: 429, code: "RATE_LIMITED" });
+
+    // --- Part B: Live SFU listListenerIdentities mode (survives expiry + restart + reflects disconnects) ---
+    const liveConnected = new Set<string>();
+    const liveMedia = createMockMediaService();
+    liveMedia.createListenerReceiveToken.mockImplementation(() =>
+      Promise.resolve({
+        livekitUrl: "wss://demo.livekit.cloud",
+        token: "mock-live-listener-jwt",
+        expiresAt: new Date(clockMs + 900_000).toISOString(),
+      })
+    );
+    const listListenerIdentities = vi
+      .fn<() => Promise<string[]>>()
+      .mockImplementation(() => Promise.resolve(Array.from(liveConnected)));
+    const liveMediaService: IMediaService = {
+      ...liveMedia.service,
+      listListenerIdentities,
+    };
+
+    const liveRoomService = new RoomService({
+      prisma: db.prisma,
+      authService,
+      mediaService: liveMediaService,
+      policy: basePolicy,
+      publicAppUrl: "https://micrelay.example",
+      maxRemoteListenersPerRoom: 2,
+      nowMs: () => clockMs,
+    });
+
+    const roomB = await liveRoomService.createRoom({ title: "Live SFU Cap Hall", maxSlotSeconds: 60 });
+    const b1 = await liveRoomService.joinRoom(roomB.roomId, { publicCode: roomB.publicCode, displayName: "B1" });
+    const b2 = await liveRoomService.joinRoom(roomB.roomId, { publicCode: roomB.publicCode, displayName: "B2" });
+    const b3 = await liveRoomService.joinRoom(roomB.roomId, { publicCode: roomB.publicCode, displayName: "B3" });
+    const b4 = await liveRoomService.joinRoom(roomB.roomId, { publicCode: roomB.publicCode, displayName: "B4" });
+
+    const [pRow1, pRow2] = await Promise.all([
+      db.prisma.participant.findUniqueOrThrow({ where: { id: b1.participantId }, select: { livekitIdentity: true } }),
+      db.prisma.participant.findUniqueOrThrow({ where: { id: b2.participantId }, select: { livekitIdentity: true } }),
+    ]);
+
+    await liveRoomService.issueListenerMediaToken(roomB.roomId, b1.participantId);
+    liveConnected.add(listenerMediaIdentity(pRow1.livekitIdentity));
+    await liveRoomService.issueListenerMediaToken(roomB.roomId, b2.participantId);
+    liveConnected.add(listenerMediaIdentity(pRow2.livekitIdentity));
+
+    // Advance clock +20 minutes (past 900s token TTL) while b1 & b2 stay connected in LiveKit
+    clockMs += 20 * 60_000;
+
+    // Already-connected listener b1 refreshing token is NOT blocked by its own slot
+    await expect(
+      liveRoomService.issueListenerMediaToken(roomB.roomId, b1.participantId)
+    ).resolves.toMatchObject({ token: "mock-live-listener-jwt" });
+
+    // 3rd attendee b3 MUST still be rejected with 429 RATE_LIMITED
+    await expect(
+      liveRoomService.issueListenerMediaToken(roomB.roomId, b3.participantId)
+    ).rejects.toMatchObject({ httpStatus: 429, code: "RATE_LIMITED" });
+
+    // Simulate server restart: brand-new RoomService with empty in-memory maps still enforces live cap!
+    const restartedRoomService = new RoomService({
+      prisma: db.prisma,
+      authService,
+      mediaService: liveMediaService,
+      policy: basePolicy,
+      publicAppUrl: "https://micrelay.example",
+      maxRemoteListenersPerRoom: 2,
+      nowMs: () => clockMs,
+    });
+    await expect(
+      restartedRoomService.issueListenerMediaToken(roomB.roomId, b3.participantId)
+    ).rejects.toMatchObject({ httpStatus: 429, code: "RATE_LIMITED" });
+
+    // b1 leaves LiveKit (no webhook needed) -> slot frees immediately, b3 succeeds
+    liveConnected.delete(listenerMediaIdentity(pRow1.livekitIdentity));
+    await expect(
+      restartedRoomService.issueListenerMediaToken(roomB.roomId, b3.participantId)
+    ).resolves.toMatchObject({ token: "mock-live-listener-jwt" });
+
+    // Burst guard: b3 is in the 30s pending-connect window (not yet in liveConnected) + b2 is live => cap (2) full -> b4 blocked!
+    await expect(
+      restartedRoomService.issueListenerMediaToken(roomB.roomId, b4.participantId)
+    ).rejects.toMatchObject({ httpStatus: 429, code: "RATE_LIMITED" });
   });
 });

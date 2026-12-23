@@ -460,4 +460,46 @@ describe("LiveKitMediaService", () => {
       DEFAULT_HOST_TOKEN_TTL_SECONDS
     );
   });
+
+  it("lists only connected listener_ identities via listListenerIdentities, returns [] on 404, and sanitizes errors (MS-05)", async () => {
+    const mock = createMockRoomService();
+    const listParticipants = vi.fn().mockResolvedValueOnce([
+      { identity: "host_room123456" },
+      { identity: "p_speaker.12345678" },
+      { identity: "listener_p_alice" },
+      { identity: "listener_p_bob" },
+    ]);
+    const service = new LiveKitMediaService({
+      livekitUrl: CLOUD_URL,
+      apiKey: TEST_API_KEY,
+      apiSecret: TEST_API_SECRET,
+      roomServiceClient: {
+        ...mock.client,
+        listParticipants,
+      },
+    });
+
+    const identities = await service.listListenerIdentities("room_demo_1");
+    expect(listParticipants).toHaveBeenCalledWith("room_demo_1");
+    expect(identities).toEqual(["listener_p_alice", "listener_p_bob"]);
+
+    // 404 / room not found returns empty list
+    listParticipants.mockRejectedValueOnce(
+      Object.assign(new Error("room does not exist"), { status: 404, code: "not_found" })
+    );
+    await expect(service.listListenerIdentities("room_demo_1")).resolves.toEqual([]);
+
+    // Non-404 errors fail closed and redact secrets
+    listParticipants.mockRejectedValueOnce(
+      Object.assign(new Error(`upstream failure with ${TEST_API_SECRET}`), { status: 503 })
+    );
+    await expect(service.listListenerIdentities("room_demo_1")).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(MediaServiceError);
+      const mediaErr = err as MediaServiceError;
+      expect(mediaErr.code).toBe("SFU_ERROR");
+      expect(mediaErr.message).not.toContain(TEST_API_SECRET);
+      expect(mediaErr.message).toContain("[REDACTED]");
+      return true;
+    });
+  });
 });

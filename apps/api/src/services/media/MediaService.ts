@@ -42,6 +42,7 @@ export interface IMediaService {
     livekitRoomName: string,
     listenerIdentity: string
   ): Promise<MediaGrantResult>;
+  listListenerIdentities?(livekitRoomName: string): Promise<string[]>;
   createSpeakerPublishToken(
     livekitRoomName: string,
     participantIdentity: string,
@@ -97,6 +98,7 @@ export class MediaServiceError extends Error {
 export interface IRoomServiceClientLike {
   createRoom(options: CreateOptions): Promise<unknown>;
   deleteRoom(room: string): Promise<void>;
+  listParticipants?(room: string): Promise<Array<{ identity: string }>>;
   updateParticipant(
     room: string,
     identity: string,
@@ -530,6 +532,28 @@ export class LiveKitMediaService implements IMediaService {
         return;
       }
       throw this.toSanitizedError("closeRoom", err);
+    }
+  }
+
+  /**
+   * Returns the LiveKit identities of currently connected receive-only remote listeners
+   * (`listener_*`) in the room (MS-05). Treats 404/not-found as an empty room.
+   */
+  async listListenerIdentities(livekitRoomName: string): Promise<string[]> {
+    const room = assertNonEmpty(livekitRoomName, "livekitRoomName", "listListenerIdentities");
+    if (!this.roomService.listParticipants) {
+      return [];
+    }
+    try {
+      const participants = await this.roomService.listParticipants(room);
+      return participants
+        .map((p) => p.identity)
+        .filter((id) => id.startsWith(MEDIA_IDENTITY_PREFIXES.LISTENER));
+    } catch (err) {
+      if (isNotFoundError(err)) {
+        return [];
+      }
+      throw this.toSanitizedError("listListenerIdentities", err);
     }
   }
 

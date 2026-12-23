@@ -25,6 +25,7 @@ import {
 } from "./media/MediaService.js";
 
 export const DEFAULT_MAX_REMOTE_LISTENERS_PER_ROOM = 25;
+const PENDING_LISTENER_CONNECT_WINDOW_MS = 30_000;
 
 export interface RoomServiceDeps {
   prisma: PrismaClient;
@@ -87,7 +88,13 @@ export class RoomService {
   private readonly publicAppUrl: string;
   private broadcaster?: RoomBroadcaster;
   private readonly maxRemoteListenersPerRoom: number;
-  private readonly activeListenersByRoom = new Map<string, Map<string, number>>();
+  /** Fallback active listener slots when MediaService.listListenerIdentities is unavailable (freed only on leave/kick/room-end, never at token TTL). */
+  private readonly activeListenersByRoom = new Map<string, Set<string>>();
+  /** Short 30s in-flight connect window to prevent burst overshoot before LiveKit registers participant_joined. */
+  private readonly pendingListenerGrantsByRoom = new Map<
+    string,
+    Map<string, { participantId: string; issuedAtMs: number }>
+  >();
   private readonly nowMs: () => number;
 
   constructor(deps: RoomServiceDeps) {
@@ -104,30 +111,48 @@ export class RoomService {
 
   releaseListener(roomId: string, participantId: string): void {
     const roomListeners = this.activeListenersByRoom.get(roomId);
-    if (!roomListeners) return;
-    roomListeners.delete(participantId);
-    if (roomListeners.size === 0) {
-      this.activeListenersByRoom.delete(roomId);
+    if (roomListeners) {
+      roomListeners.delete(participantId);
+      if (roomListeners.size === 0) {
+        this.activeListenersByRoom.delete(roomId);
+      }
+    }
+    const pendingListeners = this.pendingListenerGrantsByRoom.get(roomId);
+    if (pendingListeners) {
+      for (const [identity, entry] of pendingListeners.entries()) {
+        if (entry.participantId === participantId) {
+          pendingListeners.delete(identity);
+        }
+      }
+      if (pendingListeners.size === 0) {
+        this.pendingListenerGrantsByRoom.delete(roomId);
+      }
     }
   }
 
   releaseRoomListeners(roomId: string): void {
     this.activeListenersByRoom.delete(roomId);
+    this.pendingListenerGrantsByRoom.delete(roomId);
   }
 
-  private getPrunedRoomListeners(roomId: string, nowMs: number): Map<string, number> {
+  private getOrCreateFallbackRoomListeners(roomId: string): Set<string> {
     let roomListeners = this.activeListenersByRoom.get(roomId);
     if (!roomListeners) {
-      roomListeners = new Map<string, number>();
+      roomListeners = new Set<string>();
       this.activeListenersByRoom.set(roomId, roomListeners);
-      return roomListeners;
-    }
-    for (const [pid, expiresAtMs] of roomListeners.entries()) {
-      if (expiresAtMs <= nowMs) {
-        roomListeners.delete(pid);
-      }
     }
     return roomListeners;
+  }
+
+  private getOrCreatePendingListenerGrants(
+    roomId: string
+  ): Map<string, { participantId: string; issuedAtMs: number }> {
+    let pending = this.pendingListenerGrantsByRoom.get(roomId);
+    if (!pending) {
+      pending = new Map<string, { participantId: string; issuedAtMs: number }>();
+      this.pendingListenerGrantsByRoom.set(roomId, pending);
+    }
+    return pending;
   }
 
   setBroadcaster(broadcaster: RoomBroadcaster): void {
@@ -645,16 +670,77 @@ export class RoomService {
       throw new AppError(503, "MEDIA_UNAVAILABLE", "Media listener service unavailable");
     }
 
+    if (this.maxRemoteListenersPerRoom === 0) {
+      throw new AppError(
+        429,
+        "RATE_LIMITED",
+        "Remote listener audio is disabled for this room",
+        { maxRemoteListeners: 0 }
+      );
+    }
+
     const nowMs = this.nowMs();
-    const roomListeners = this.getPrunedRoomListeners(roomId, nowMs);
+    const listenerId = listenerMediaIdentity(participant.livekitIdentity);
+
+    if (this.mediaService.listListenerIdentities) {
+      let liveIdentities: string[];
+      try {
+        liveIdentities = await this.mediaService.listListenerIdentities(room.livekitRoomName);
+      } catch (err) {
+        if (err instanceof MediaServiceError) {
+          throw new AppError(503, "MEDIA_UNAVAILABLE", "Media service unavailable");
+        }
+        throw new AppError(503, "MEDIA_UNAVAILABLE", "Media service unavailable");
+      }
+
+      const countedIdentities = new Set<string>(liveIdentities);
+      const pending = this.getOrCreatePendingListenerGrants(roomId);
+      for (const [identity, entry] of pending.entries()) {
+        if (
+          countedIdentities.has(identity) ||
+          nowMs - entry.issuedAtMs >= PENDING_LISTENER_CONNECT_WINDOW_MS
+        ) {
+          pending.delete(identity);
+        } else {
+          countedIdentities.add(identity);
+        }
+      }
+
+      const alreadyListening = countedIdentities.has(listenerId);
+      if (!alreadyListening && countedIdentities.size >= this.maxRemoteListenersPerRoom) {
+        throw new AppError(
+          429,
+          "RATE_LIMITED",
+          "Remote listener capacity reached for this room",
+          { maxRemoteListeners: this.maxRemoteListenersPerRoom }
+        );
+      }
+
+      try {
+        const grant = await this.mediaService.createListenerReceiveToken(
+          room.livekitRoomName,
+          listenerId
+        );
+        const parsed = MediaGrantSchema.parse(grant);
+        pending.set(listenerId, { participantId, issuedAtMs: nowMs });
+        this.getOrCreateFallbackRoomListeners(roomId).add(participantId);
+        return parsed;
+      } catch (err) {
+        if (err instanceof MediaServiceError) {
+          throw new AppError(503, "MEDIA_UNAVAILABLE", "Media service unavailable");
+        }
+        throw new AppError(503, "MEDIA_UNAVAILABLE", "Media service unavailable");
+      }
+    }
+
+    // Fallback when MediaService.listListenerIdentities is omitted: never drop active slots at token TTL.
+    const roomListeners = this.getOrCreateFallbackRoomListeners(roomId);
     const alreadyListening = roomListeners.has(participantId);
     if (!alreadyListening && roomListeners.size >= this.maxRemoteListenersPerRoom) {
       throw new AppError(
         429,
         "RATE_LIMITED",
-        this.maxRemoteListenersPerRoom === 0
-          ? "Remote listener audio is disabled for this room"
-          : "Remote listener capacity reached for this room",
+        "Remote listener capacity reached for this room",
         { maxRemoteListeners: this.maxRemoteListenersPerRoom }
       );
     }
@@ -662,14 +748,10 @@ export class RoomService {
     try {
       const grant = await this.mediaService.createListenerReceiveToken(
         room.livekitRoomName,
-        listenerMediaIdentity(participant.livekitIdentity)
+        listenerId
       );
       const parsed = MediaGrantSchema.parse(grant);
-      const expiresAtMs = Date.parse(parsed.expiresAt);
-      roomListeners.set(
-        participantId,
-        Number.isFinite(expiresAtMs) ? expiresAtMs : nowMs + this.policy.speaking.host_media_token_ttl_seconds * 1000
-      );
+      roomListeners.add(participantId);
       return parsed;
     } catch (err) {
       if (err instanceof MediaServiceError) {
