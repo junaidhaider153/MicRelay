@@ -1068,10 +1068,10 @@ export function JoinRoom({
     }
   };
 
-  // Compute queue rank & active state (prefers compact `queue:position` when newer/equal to snapshot, MR-08)
+  // Compute queue rank & active state (prefers compact `queue:position`, MR-08 / MS-02).
+  // Cleared by every full snapshot / queue update; unrelated events (lock, spotlight, speaker) must not discard it.
   const myParticipantId = participant?.participantId ?? null;
-  const useCompactQueue =
-    queuePositionOverride !== null && queuePositionOverride.version >= (snapshot?.version ?? 0);
+  const useCompactQueue = queuePositionOverride !== null;
   const queuedVoice = (snapshot?.queue ?? []).filter(
     (item) => item.requestType === "VOICE" && item.status === "QUEUED"
   );
