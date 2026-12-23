@@ -14,7 +14,7 @@
 | **FR-02** | Attendees join via HTTPS QR URL or 6-char short code without app install or account registration. | P0 | P1 | Mobile browser loads join screen over HTTPS; valid invite/code returns ephemeral participant JWT (`aud: micrelay:participant`). |
 | **FR-03** | Attendee identity requires only a display name (`1–40` chars) and optional seat/row label (`<= 32` chars). | P0 | P1 | Rejects empty/oversized names via Zod (`400`); stores zero phone/email/student-ID fields. |
 | **FR-11** | Host can `LOCK` (halt new joins/requests), `UNLOCK`, or `END` a room at any time. | P0 | P1 | Ending a room immediately revokes any active speaker, closes the LiveKit room, and transitions room to terminal `ENDED`. |
-| **FR-13** | Rooms automatically expire after configurable inactivity TTL (default 120 minutes). | P1 | P4 | Scheduled cleanup job closes expired rooms and purges ephemeral `participants` and `speaker_requests`. |
+| **FR-13** | Rooms automatically expire after configurable inactivity with zero connected participants (default 120 minutes) or a hard maximum lifetime (default 720 minutes / 12 hours). | P1 | P4 | Boot + hourly purge job deletes rooms past max lifetime or idle with no `CONNECTED` participants (never while `REVOKING` or with an open speaking session), cascading `participants`, `speaker_requests`, `speaking_sessions`, and `audit_logs`. |
 
 ### 1.2 Unified Moderated Queue (`FR-QUEUE`)
 | ID | Requirement | Priority | Phase | Acceptance Criteria |

@@ -150,7 +150,7 @@ export class RoomService {
     const invitationHash = this.authService.hashInviteToken(inviteToken);
     const now = this.now();
     const expiresAt = new Date(
-      now.getTime() + this.policy.room.default_inactivity_ttl_minutes * 60 * 1000
+      now.getTime() + this.policy.room.max_lifetime_minutes * 60 * 1000
     );
 
     // 1. Provision LiveKit room + receive-only host token BEFORE DB commit.

@@ -130,9 +130,9 @@ WHERE request_type = 'VOICE' AND status IN ('QUEUED', 'APPROVED', 'SPEAKING');
 | Table | Persistence Classification | Default Retention Policy |
 | :--- | :--- | :--- |
 | `organizations`, `users`, `room_hosts` (Phase 4, T4.1) | Persistent account data | Added by a NEW migration at T4.1; retained until organizer deletes account/workspace |
-| `rooms` | Event metadata | Auto-transitions to `ENDED` after 120 minutes inactivity (`configs/room_policy.yaml`) |
-| `participants`, `speaker_requests` | Ephemeral attendee data | Purged automatically by cleanup job after room expiry + retention window (default 24h) |
-| `speaking_sessions`, `audit_logs` | Moderation metadata (zero audio) | Retained for operational troubleshooting; stores zero raw audio, phone numbers, or tokens |
+| `rooms` | Event metadata | Hard lifetime `expires_at` = 720 minutes (`room.max_lifetime_minutes`); boot + hourly purge deletes rooms past `expires_at` or idle past 120 minutes (`default_inactivity_ttl_minutes`) with zero `CONNECTED` participants (never while `REVOKING` or with an open speaking session) |
+| `participants`, `speaker_requests` | Ephemeral attendee data | Deleted automatically via `ON DELETE CASCADE` when the parent room is purged |
+| `speaking_sessions`, `audit_logs` | Moderation metadata (zero audio) | Deleted via `ON DELETE CASCADE` with the parent room; stores zero raw audio, phone numbers, or tokens |
 
 ---
 

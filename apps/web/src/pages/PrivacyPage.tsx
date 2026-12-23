@@ -46,7 +46,8 @@ export function PrivacyPage() {
             <p className="text-sm font-medium leading-relaxed text-ink/80">
               MicRelay relays live WebRTC audio through the media SFU (encrypted in transit with
               DTLS-SRTP) and does not record, store, or forward raw microphone audio to third-party
-              AI or transcription services.
+              AI or transcription services. Opted-in remote listeners can also receive live host
+              audio when remote listening is enabled for the room.
             </p>
           </article>
 
@@ -65,8 +66,9 @@ export function PrivacyPage() {
             <h2 className="mr-display mb-1.5 text-2xl text-ink">Automatic Room Data Purge</h2>
             <p className="text-sm font-medium leading-relaxed text-ink/80">
               Room metadata, attendee display names, text questions, and moderation audit records
-              carry an expiry timestamp and are automatically purged from the database at server
-              boot and hourly once expired.
+              are automatically purged from the database at server boot and hourly once a room is
+              idle for 120 minutes with no connected participants or reaches its 12-hour maximum
+              lifetime.
             </p>
           </article>
         </section>

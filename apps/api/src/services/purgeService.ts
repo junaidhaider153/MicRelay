@@ -2,18 +2,23 @@ import type { Logger } from "pino";
 import type { PrismaClient } from "../generated/prisma/client.js";
 
 export const DEFAULT_PURGE_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
+export const DEFAULT_INACTIVITY_TTL_MINUTES = 120;
 
 export interface PurgeServiceDeps {
   prisma: PrismaClient;
   logger: Logger;
+  inactivityTtlMinutes?: number;
   purgeIntervalMsOverride?: number;
   nowMs?: () => number;
   onRoomPurged?: (roomId: string) => void;
 }
 
 /**
- * Data-retention purge job (MR-09 / T4.2):
- * Deletes expired rooms (`expires_at <= now`) at boot and then hourly while the server is awake.
+ * Data-retention purge job (MR-09 / MS-01 / T4.2):
+ * Deletes rooms at boot and then hourly while the server is awake when either:
+ * 1. Maximum room lifetime has passed (`expires_at <= now`, default 720m), OR
+ * 2. The room has been inactive past `inactivityTtlMinutes` (default 120m) AND has zero
+ *    `CONNECTED` participants.
  * PostgreSQL `ON DELETE CASCADE` removes all associated participants (names/seats), text questions,
  * speaking sessions, and audit logs for purged rooms.
  *
@@ -23,6 +28,7 @@ export interface PurgeServiceDeps {
 export class PurgeService {
   private readonly prisma: PrismaClient;
   private readonly logger: Logger;
+  private readonly inactivityTtlMinutes: number;
   private readonly purgeIntervalMs: number;
   private readonly nowMs: () => number;
   private readonly onRoomPurged?: (roomId: string) => void;
@@ -34,6 +40,7 @@ export class PurgeService {
   constructor(deps: PurgeServiceDeps) {
     this.prisma = deps.prisma;
     this.logger = deps.logger;
+    this.inactivityTtlMinutes = deps.inactivityTtlMinutes ?? DEFAULT_INACTIVITY_TTL_MINUTES;
     this.purgeIntervalMs = deps.purgeIntervalMsOverride ?? DEFAULT_PURGE_INTERVAL_MS;
     this.nowMs = deps.nowMs ?? (() => Date.now());
     this.onRoomPurged = deps.onRoomPurged;
@@ -84,12 +91,23 @@ export class PurgeService {
   private async executePurge(): Promise<number> {
     try {
       const now = new Date(this.nowMs());
+      const inactivityCutoff = new Date(
+        now.getTime() - this.inactivityTtlMinutes * 60 * 1000
+      );
       const safeExpiredWhere = {
-        expiresAt: { lte: now },
         status: { not: "REVOKING" as const },
         speakingSessions: {
           none: { endedAt: null },
         },
+        OR: [
+          { expiresAt: { lte: now } },
+          {
+            lastActivityAt: { lte: inactivityCutoff },
+            participants: {
+              none: { connectionState: "CONNECTED" as const },
+            },
+          },
+        ],
       };
 
       const candidates = await this.prisma.room.findMany({

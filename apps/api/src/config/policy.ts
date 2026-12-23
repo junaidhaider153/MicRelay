@@ -5,16 +5,21 @@ import { z } from "zod";
 
 export const RoomPolicySchema = z.object({
   version: z.string(),
-  room: z.object({
-    short_code_length: z.number().int().min(4).max(12),
-    short_code_alphabet: z.string().min(16),
-    invite_token_bytes: z.number().int().min(16).max(64),
-    default_inactivity_ttl_minutes: z.number().int().min(5).max(1440),
-    max_participants_control_target: z.number().int().positive(),
-    max_active_speakers: z.literal(1),
-    max_display_name_length: z.number().int().positive(),
-    max_text_question_length: z.number().int().positive(),
-  }),
+  room: z
+    .object({
+      short_code_length: z.number().int().min(4).max(12),
+      short_code_alphabet: z.string().min(16),
+      invite_token_bytes: z.number().int().min(16).max(64),
+      default_inactivity_ttl_minutes: z.number().int().min(5).max(1440),
+      max_lifetime_minutes: z.number().int().min(60).max(2880),
+      max_participants_control_target: z.number().int().positive(),
+      max_active_speakers: z.literal(1),
+      max_display_name_length: z.number().int().positive(),
+      max_text_question_length: z.number().int().positive(),
+    })
+    .refine((r) => r.max_lifetime_minutes >= r.default_inactivity_ttl_minutes, {
+      message: "room.max_lifetime_minutes must be >= room.default_inactivity_ttl_minutes",
+    }),
   speaking: z.object({
     default_max_slot_seconds: z.number().int().min(15).max(300),
     approval_grace_seconds: z.number().int().min(5).max(120),

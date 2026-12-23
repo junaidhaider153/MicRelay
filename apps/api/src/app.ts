@@ -427,6 +427,7 @@ export function createRealtimeServer(options: CreateRealtimeServerOptions): Real
     purgeService = new PurgeService({
       prisma: options.prisma,
       logger: options.logger,
+      inactivityTtlMinutes: options.policy?.room.default_inactivity_ttl_minutes,
       purgeIntervalMsOverride: options.purgeIntervalMsOverride,
       onRoomPurged: (roomId) => {
         activeRoomServiceForPurge?.releaseRoomListeners(roomId);

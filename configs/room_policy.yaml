@@ -5,7 +5,8 @@ room:
   short_code_length: 6
   short_code_alphabet: "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" # Ambiguous chars (0,O,1,I) omitted
   invite_token_bytes: 24                                   # 192-bit cryptographic entropy
-  default_inactivity_ttl_minutes: 120                      # Provisional default; validate in pilot
+  default_inactivity_ttl_minutes: 120                      # Idle purge threshold when zero participants are connected
+  max_lifetime_minutes: 720                                # Hard room lifetime cap (12h, matching session token TTLs)
   max_participants_control_target: 200                     # Control-plane target (not proven until load-tested)
   max_active_speakers: 1                                   # NON-NEGOTIABLE (ADR-004)
   max_display_name_length: 40
