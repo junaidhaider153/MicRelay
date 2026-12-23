@@ -704,4 +704,46 @@ describe("SocketGateway (T1.3)", () => {
     expect(lockIdx).toBeGreaterThanOrEqual(0);
     expect(queueIdx).toBeLessThan(lockIdx);
   });
+
+  it("a disconnect past the grace period keeps a written TEXT question while cancelling VOICE (MS-04)", async () => {
+    const { server, baseUrl } = await startTestServer({ disconnectGraceMsOverride: 300 });
+    const room = CreateRoomResponseSchema.parse(
+      (await request(server.app).post("/api/v1/rooms").send({ title: "Probe Hall" })).body
+    );
+    const alice = JoinRoomResponseSchema.parse(
+      (
+        await request(server.app)
+          .post(`/api/v1/rooms/${room.roomId}/join`)
+          .send({ publicCode: room.publicCode, displayName: "Alice" })
+      ).body
+    );
+
+    const sock = connectSocket(baseUrl, { token: alice.participantToken, roomId: room.roomId });
+    await waitForEvent<unknown>(sock, ServerToClientEvents.ROOM_SNAPSHOT);
+
+    const textRes = await request(server.app)
+      .post(`/api/v1/rooms/${room.roomId}/requests`)
+      .set("Authorization", `Bearer ${alice.participantToken}`)
+      .send({ idempotencyKey: crypto.randomUUID(), requestType: "TEXT", textBody: "My question?" });
+    expect(textRes.status).toBe(201);
+
+    const voiceRes = await request(server.app)
+      .post(`/api/v1/rooms/${room.roomId}/requests`)
+      .set("Authorization", `Bearer ${alice.participantToken}`)
+      .send({ idempotencyKey: crypto.randomUUID(), requestType: "VOICE" });
+    expect(voiceRes.status).toBe(201);
+
+    sock.disconnect();
+    await new Promise((r) => setTimeout(r, 900));
+
+    const rows = await db.prisma.speakerRequest.findMany({
+      where: { roomId: room.roomId },
+      orderBy: { sequenceNo: "asc" },
+      select: { requestType: true, status: true },
+    });
+    expect(rows).toEqual([
+      { requestType: "TEXT", status: "QUEUED" },
+      { requestType: "VOICE", status: "CANCELLED" },
+    ]);
+  });
 });

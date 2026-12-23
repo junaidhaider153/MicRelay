@@ -955,12 +955,14 @@ export class SocketGateway implements RoomBroadcaster {
                 transitionedToDisconnected = updated.count > 0;
               }
 
-              // FR-21 / MR-05: auto-cancel queued requests once disconnect grace expires.
+              // FR-21 / MR-05 / MS-04: auto-cancel queued VOICE requests once disconnect grace expires;
+              // written TEXT questions survive disconnects.
               const queuedRequests = await tx.speakerRequest.findMany({
                 where: {
                   roomId,
                   participantId,
                   status: "QUEUED",
+                  requestType: "VOICE",
                 },
                 select: { id: true },
               });
