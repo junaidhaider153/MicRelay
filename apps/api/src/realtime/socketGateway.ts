@@ -784,6 +784,7 @@ export class SocketGateway implements RoomBroadcaster {
       return;
     }
 
+    this.flushPendingQueue(roomId);
     const payload = ParticipantJoinedPayloadSchema.parse({
       ...this.createMeta(roomId, room.version),
       participant,
@@ -1031,6 +1032,7 @@ export class SocketGateway implements RoomBroadcaster {
             }
 
             if (outcome.transitionedToDisconnected) {
+              this.flushPendingQueue(roomId);
               const payload = ParticipantLeftPayloadSchema.parse({
                 ...this.createMeta(roomId, snapshot.version),
                 participantId,
@@ -1070,6 +1072,7 @@ export class SocketGateway implements RoomBroadcaster {
   }
 
   emitRoomLocked(roomId: string, roomStateVersion: number, locked: boolean): void {
+    this.flushPendingQueue(roomId);
     const payload = RoomLockedPayloadSchema.parse({
       ...this.createMeta(roomId, roomStateVersion),
       locked,
@@ -1082,6 +1085,7 @@ export class SocketGateway implements RoomBroadcaster {
     roomStateVersion: number,
     spotlightQuestion: QueueItem | null
   ): void {
+    this.flushPendingQueue(roomId);
     const payload = SpotlightUpdatedPayloadSchema.parse({
       ...this.createMeta(roomId, roomStateVersion),
       spotlightQuestion,
@@ -1144,6 +1148,22 @@ export class SocketGateway implements RoomBroadcaster {
     }, this.queueBroadcastCoalesceMs);
 
     this.pendingQueueBroadcasts.set(roomId, entry);
+  }
+
+  /**
+   * Flushes any coalesced queue update BEFORE another versioned room event is emitted
+   * so clients never receive roomStateVersion values out of order (MS-03).
+   */
+  private flushPendingQueue(roomId: string): void {
+    const pending = this.pendingQueueBroadcasts.get(roomId);
+    if (!pending) return;
+    if (pending.timer !== null) {
+      clearTimeout(pending.timer);
+    }
+    this.pendingQueueBroadcasts.delete(roomId);
+    if (!this.closed && !this.endedRooms.has(roomId)) {
+      this.flushQueueBroadcast(roomId, pending.roomStateVersion, pending.queue);
+    }
   }
 
   private flushQueueBroadcast(
@@ -1256,6 +1276,7 @@ export class SocketGateway implements RoomBroadcaster {
     livekitUrl: string;
     tokenExpiresAt: string;
   }): void {
+    this.flushPendingQueue(params.roomId);
     const base = {
       ...this.createMeta(params.roomId, params.roomStateVersion),
       sessionId: params.sessionId,
@@ -1288,6 +1309,7 @@ export class SocketGateway implements RoomBroadcaster {
     trackLiveAt: string;
     slotDeadlineAt: string;
   }): void {
+    this.flushPendingQueue(params.roomId);
     const payload = SpeakerStartedPayloadSchema.parse({
       ...this.createMeta(params.roomId, params.roomStateVersion),
       sessionId: params.sessionId,
@@ -1305,6 +1327,7 @@ export class SocketGateway implements RoomBroadcaster {
     participantId: string;
     endReason: SessionEndReason;
   }): void {
+    this.flushPendingQueue(params.roomId);
     const payload = SpeakerEndedPayloadSchema.parse({
       ...this.createMeta(params.roomId, params.roomStateVersion),
       sessionId: params.sessionId,
@@ -1325,6 +1348,7 @@ export class SocketGateway implements RoomBroadcaster {
     participantId: string,
     participantCount: number
   ): void {
+    this.flushPendingQueue(roomId);
     const payload = ParticipantLeftPayloadSchema.parse({
       ...this.createMeta(roomId, roomStateVersion),
       participantId,

@@ -655,4 +655,53 @@ describe("SocketGateway (T1.3)", () => {
     expect(hostQueueFrames.at(-1)?.roomStateVersion).toBe(51);
     expect(hostQueueFrames.at(-1)?.queue).toHaveLength(sampleQueue.length);
   });
+
+  it("host receives a pending queue update before a newer lock event (MS-03)", async () => {
+    const { server, baseUrl } = await startTestServer();
+    const room = CreateRoomResponseSchema.parse(
+      (await request(server.app).post("/api/v1/rooms").send({ title: "Probe Hall" })).body
+    );
+    const alice = JoinRoomResponseSchema.parse(
+      (
+        await request(server.app)
+          .post(`/api/v1/rooms/${room.roomId}/join`)
+          .send({ publicCode: room.publicCode, displayName: "Alice" })
+      ).body
+    );
+
+    const host = connectSocket(baseUrl, { token: room.hostToken, roomId: room.roomId });
+    await waitForEvent<unknown>(host, ServerToClientEvents.ROOM_SNAPSHOT);
+
+    const seen: string[] = [];
+    host.onAny((eventName: string, payload: unknown) => {
+      const version =
+        typeof payload === "object" &&
+        payload !== null &&
+        "roomStateVersion" in payload &&
+        typeof (payload as { roomStateVersion?: unknown }).roomStateVersion === "number"
+          ? (payload as { roomStateVersion: number }).roomStateVersion
+          : undefined;
+      seen.push(`${eventName}@v${String(version)}`);
+    });
+
+    const raiseRes = await request(server.app)
+      .post(`/api/v1/rooms/${room.roomId}/requests`)
+      .set("Authorization", `Bearer ${alice.participantToken}`)
+      .send({ idempotencyKey: crypto.randomUUID(), requestType: "VOICE" });
+    expect(raiseRes.status).toBe(201);
+
+    const lockRes = await request(server.app)
+      .post(`/api/v1/rooms/${room.roomId}/lock`)
+      .set("Authorization", `Bearer ${room.hostToken}`)
+      .send({ locked: true });
+    expect(lockRes.status).toBe(200);
+
+    await new Promise((r) => setTimeout(r, 300));
+
+    const queueIdx = seen.findIndex((s) => s.startsWith(`${ServerToClientEvents.QUEUE_UPDATED}@`));
+    const lockIdx = seen.findIndex((s) => s.startsWith(`${ServerToClientEvents.ROOM_LOCKED}@`));
+    expect(queueIdx).toBeGreaterThanOrEqual(0);
+    expect(lockIdx).toBeGreaterThanOrEqual(0);
+    expect(queueIdx).toBeLessThan(lockIdx);
+  });
 });
