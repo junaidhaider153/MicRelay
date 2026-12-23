@@ -21,8 +21,12 @@ export interface PocHostProps {
   fetchImpl?: typeof fetch;
 }
 
+function defaultCreateEngine(): HostAudioEngine {
+  return new HostAudioEngine();
+}
+
 export function PocHost({
-  createEngine = () => new HostAudioEngine(),
+  createEngine = defaultCreateEngine,
   connectHost = connectHostReceiveOnly,
   fetchImpl = fetch,
 }: PocHostProps) {

@@ -104,9 +104,13 @@ function formatCountdown(targetIso: string | null, nowMs: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+function defaultCreateEngine(): HostAudioEngine {
+  return new HostAudioEngine();
+}
+
 export function HostConsole({
   apiClient = defaultApiClient,
-  createEngine = () => new HostAudioEngine(),
+  createEngine = defaultCreateEngine,
   connectHostAudio = connectHostReceiveOnly,
   connectSocket = connectControlSocket,
   createWakeLock = createScreenWakeLockController,
@@ -153,6 +157,8 @@ export function HostConsole({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const mountedRef = useRef(true);
+  const createEngineRef = useRef(createEngine);
+  createEngineRef.current = createEngine;
   const socketRef = useRef<ControlSocketHandle | null>(null);
   const engineRef = useRef<HostAudioEngine | null>(null);
   const audioRoomRef = useRef<HostRoomConnection | null>(null);
@@ -184,16 +190,16 @@ export function HostConsole({
 
   const getOrCreateEngine = useCallback((): HostAudioEngine => {
     if (!engineRef.current) {
-      engineRef.current = createEngine();
+      engineRef.current = createEngineRef.current();
     }
     return engineRef.current;
-  }, [createEngine]);
+  }, []);
 
   const refreshOutputDevices = useCallback(async () => {
     const engine = getOrCreateEngine();
     const supported = engine.isOutputSelectionSupported();
     if (mountedRef.current) {
-      setOutputSelectionSupported(supported);
+      setOutputSelectionSupported((prev) => (prev === supported ? prev : supported));
     }
     if (!supported) {
       return;
@@ -201,7 +207,17 @@ export function HostConsole({
 
     const devices = await engine.listAudioOutputDevices();
     if (!mountedRef.current) return;
-    setOutputDevices(devices);
+    setOutputDevices((prev) => {
+      if (
+        prev.length === devices.length &&
+        prev.every(
+          (d, i) => d.deviceId === devices[i]?.deviceId && d.label === devices[i]?.label
+        )
+      ) {
+        return prev;
+      }
+      return devices;
+    });
 
     // Safeguard: if a previously selected non-default USB/external output disappeared
     // (e.g., unplugged), fall back automatically to Default System Output ("") with a notice.
@@ -665,7 +681,16 @@ export function HostConsole({
     try {
       await activeEngine.init((reading) => {
         if (!mountedRef.current) return;
-        setMeter(reading);
+        setMeter((prev) => {
+          const nextRms = Math.round(reading.rms * 100) / 100;
+          const nextPeak = Math.round(reading.peakDbfs * 10) / 10;
+          const prevRms = Math.round(prev.rms * 100) / 100;
+          const prevPeak = Math.round(prev.peakDbfs * 10) / 10;
+          if (nextRms === prevRms && nextPeak === prevPeak) {
+            return prev;
+          }
+          return reading;
+        });
         if (audioStartedRef.current && activeSpeakerRef.current !== null && !mutedRef.current) {
           const now = Date.now();
           if (now - lastLevelEmitMsRef.current >= 125) {

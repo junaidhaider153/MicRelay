@@ -1621,4 +1621,96 @@ describe("HostConsole (T1.8)", () => {
     expect(fakeEngine.setMuted).toHaveBeenLastCalledWith(false);
     expect(fakeEngine.ensurePlaybackActive).toHaveBeenCalledTimes(1);
   });
+
+  it("does not trigger runaway re-renders or Maximum update depth when setSinkId is supported and meter frames fire repeatedly", async () => {
+    const api = createMockApiClient();
+    const fakeEngine = createFakeEngine({
+      outputSupported: true,
+      outputDevices: [
+        { deviceId: "", label: "Default System Output" },
+        { deviceId: "usb-mixer", label: "USB PA Mixer" },
+      ],
+    });
+    let capturedMeterCb: ((reading: { rms: number; peakDbfs: number }) => void) | null = null;
+    fakeEngine.init.mockImplementation((cb) => {
+      capturedMeterCb = cb ?? null;
+      return Promise.resolve();
+    });
+
+    const connectHostAudio = vi.fn().mockResolvedValue({
+      disconnect: vi.fn().mockResolvedValue(undefined),
+    });
+    const connectSocket = vi.fn(
+      (_roomId: string, _token: string, cbs: ControlSocketCallbacks): ControlSocketHandle => {
+        cbs.onStatusChange?.("connected");
+        return {
+          requestSnapshot: vi.fn(),
+          emitCut: vi.fn(),
+          emitHostLevel: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      }
+    );
+
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let renderCount = 0;
+
+    function HostConsoleWrapper() {
+      renderCount += 1;
+      // Intentionally pass a fresh inline createEngine closure on every render to verify
+      // getOrCreateEngine / refreshOutputDevices stay referentially stable and never loop.
+      return (
+        <HostConsole
+          apiClient={api}
+          createEngine={() => fakeEngine.engine}
+          connectHostAudio={connectHostAudio}
+          connectSocket={connectSocket}
+        />
+      );
+    }
+
+    try {
+      render(
+        <MemoryRouter initialEntries={[`/host/${ROOM_ID}`]}>
+          <Routes>
+            <Route path="/host/:roomId" element={<HostConsoleWrapper />} />
+          </Routes>
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText("BSCS Final Year Seminar")).toBeTruthy();
+      });
+
+      // Allow any microtasks/effects to settle — listAudioOutputDevices MUST only run once on mount!
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fakeEngine.listAudioOutputDevices).toHaveBeenCalledTimes(1);
+
+      // Start Audio Engine and flood 50 identical silent meter frames (simulating 60 FPS RAF idle)
+      fireEvent.click(screen.getByRole("button", { name: /Start Audio Engine/i }));
+      await waitFor(() => {
+        expect(screen.getByText("Audio Ready")).toBeTruthy();
+      });
+
+      // listAudioOutputDevices ran once on mount + once on Start Audio Engine (never looped)
+      expect(fakeEngine.listAudioOutputDevices).toHaveBeenCalledTimes(2);
+      const rendersBeforeIdleFrames = renderCount;
+
+      act(() => {
+        for (let i = 0; i < 50; i += 1) {
+          capturedMeterCb?.({ rms: 0, peakDbfs: -60 });
+        }
+      });
+
+      // Identical silent meter frames must cause zero extra renders and zero React update-depth errors
+      expect(renderCount).toBe(rendersBeforeIdleFrames);
+      expect(fakeEngine.listAudioOutputDevices).toHaveBeenCalledTimes(2);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
 });
