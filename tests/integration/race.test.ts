@@ -37,6 +37,7 @@ async function seedRoomWithTwoQueuedSpeakers() {
   });
 
   const ids: string[] = [];
+  const participantIds: string[] = [];
   for (let i = 0; i < 2; i++) {
     const participant = await db.prisma.participant.create({
       data: {
@@ -57,9 +58,10 @@ async function seedRoomWithTwoQueuedSpeakers() {
       },
     });
     ids.push(request.id);
+    participantIds.push(participant.id);
   }
 
-  return { roomId, ids };
+  return { roomId, ids, participantIds };
 }
 
 function createProbeService(delays: number[]) {
@@ -198,5 +200,91 @@ describe("Overlapping speaker-end race probes (MR-01)", () => {
       select: { endReason: true },
     });
     expect(sess?.endReason).toBe("HOST_CUT");
+  });
+
+  it("race: removing Speaker A during a slow cut does not end newly approved Speaker B (MS-08)", async () => {
+    const { roomId, ids, participantIds } = await seedRoomWithTwoQueuedSpeakers();
+    let triggerApproveBOnCutSnapshot = false;
+    let approvedB = false;
+    let svcRef: ModerationService | null = null;
+
+    const mediaService: IMediaService = {
+      ensureRoom: () => Promise.resolve(),
+      createHostReceiveToken: () =>
+        Promise.resolve({ token: "host-t", livekitUrl: "wss://x", expiresAt: new Date().toISOString() }),
+      createListenerReceiveToken: () =>
+        Promise.resolve({ token: "listener-t", livekitUrl: "wss://x", expiresAt: new Date().toISOString() }),
+      createSpeakerPublishToken: () =>
+        Promise.resolve({ token: "t", livekitUrl: "wss://x", expiresAt: new Date().toISOString() }),
+      revokeSpeakerPublish: async () => {
+        await sleep(250);
+      },
+      removeParticipant: () => Promise.resolve(),
+      closeRoom: () => Promise.resolve(),
+    };
+
+    const svc = new ModerationService({
+      prisma: db.prisma,
+      policy: loadRoomPolicy(),
+      mediaService,
+      getSnapshot: async (rid: string) => {
+        // Right after cut's TX 2 commits (room is OPEN again, still before cut resolves inFlightEnds),
+        // approve Speaker B so Speaker B is definitely active when queued removeParticipant(A) wakes up.
+        if (triggerApproveBOnCutSnapshot && svcRef) {
+          triggerApproveBOnCutSnapshot = false;
+          await svcRef.approveRequest({
+            roomId: rid,
+            requestId: ids[1]!,
+            idempotencyKey: randomUUID(),
+          });
+          approvedB = true;
+        }
+        return {
+          roomId: rid,
+          title: "probe",
+          publicCode: "PROBE1",
+          status: "OPEN",
+          locked: false,
+          version: 1,
+          maxSlotSeconds: 60,
+          participantCount: 2,
+          activeSpeaker: null,
+          spotlightQuestion: null,
+          queue: [],
+          serverTime: new Date().toISOString(),
+        } satisfies RoomSnapshot;
+      },
+    });
+    svcRef = svc;
+
+    // 1. Approve Speaker A (p0), then start a slow cut.
+    await svc.approveRequest({ roomId, requestId: ids[0]!, idempotencyKey: randomUUID() });
+    triggerApproveBOnCutSnapshot = true;
+    const cut = svc.cutActiveSpeaker({ roomId, idempotencyKey: randomUUID() });
+
+    // 2. While the slow cut is in flight (Speaker A's session is still open), remove Speaker A.
+    await sleep(50);
+    const removeA = svc.removeParticipant({
+      roomId,
+      participantId: participantIds[0]!,
+      idempotencyKey: randomUUID(),
+      ban: false,
+    });
+
+    await Promise.all([cut, removeA]);
+    expect(approvedB).toBe(true);
+
+    // Speaker A must be REMOVED, and Speaker B's active turn must remain untouched.
+    const [removedA, state] = await Promise.all([
+      db.prisma.participant.findUnique({
+        where: { id: participantIds[0]! },
+        select: { connectionState: true },
+      }),
+      readRoomState(roomId),
+    ]);
+    expect(removedA?.connectionState).toBe("REMOVED");
+    expect(state.room?.status).toBe("OPEN");
+    expect(state.room?.activeSpeakerId).toBe(participantIds[1]);
+    expect(state.open).toBe(1);
   });
 });

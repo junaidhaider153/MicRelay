@@ -46,6 +46,7 @@ export interface EndActiveSessionInput {
   actorType: "HOST" | "PARTICIPANT" | "SYSTEM";
   actorId?: string | null;
   expectedParticipantId?: string;
+  expectedSessionId?: string;
   idempotencyKey?: string;
 }
 
@@ -615,7 +616,8 @@ export class ModerationService {
       const mustRunAfter =
         input.reason === "ROOM_ENDED" ||
         input.reason === "PARTICIPANT_REMOVED" ||
-        input.expectedParticipantId !== undefined;
+        input.expectedParticipantId !== undefined ||
+        input.expectedSessionId !== undefined;
       if (!mustRunAfter) return running;
       await running.catch(() => undefined);
       return this.endActiveSession(input);
@@ -649,6 +651,14 @@ export class ModerationService {
             "NOT_ACTIVE_SPEAKER",
             "Only the currently active speaker may finish this speaking turn"
           );
+        }
+      }
+
+      // MS-08: When scoped to a specific speaking session (e.g., removeParticipant),
+      // no-op cleanly if that turn already ended or a different speaker is now active.
+      if (input.expectedSessionId) {
+        if (!activeSession || activeSession.id !== input.expectedSessionId) {
+          return { kind: "NO_OP" as const };
         }
       }
 
@@ -944,6 +954,7 @@ export class ModerationService {
         reason: "PARTICIPANT_REMOVED",
         actorType: "HOST",
         actorId: null,
+        expectedSessionId: activeForTarget.id,
         idempotencyKey: input.idempotencyKey,
       });
     }
