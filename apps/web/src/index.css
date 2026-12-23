@@ -520,11 +520,38 @@
   animation: mr-bob 2.4s ease-in-out infinite;
 }
 
+@keyframes mr-loading-slide {
+  0% {
+    left: -44%;
+  }
+  100% {
+    left: 104%;
+  }
+}
+
+.mr-loading-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -44%;
+  width: 44%;
+  border-radius: 9999px;
+  border-right: 2px solid var(--ink);
+  background: linear-gradient(90deg, var(--coral) 0%, var(--electric-blue) 100%);
+  animation: mr-loading-slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: left;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     animation: none !important;
     transition: none !important;
+  }
+
+  .mr-loading-bar {
+    left: 0;
+    width: 60%;
   }
 }

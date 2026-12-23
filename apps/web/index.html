@@ -4,7 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>MicRelay — Live Audience Microphone Platform</title>
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" href="/icon.png" />
+    <link rel="apple-touch-icon" href="/icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -23,9 +24,21 @@
       .mr-boot-bar {
         display: flex;
         align-items: center;
-        padding: 12px 24px;
+        padding: 10px 16px;
         background: #9cbdf5;
         border-bottom: 2.5px solid #1a1a1a;
+      }
+      @media (min-width: 640px) {
+        .mr-boot-bar {
+          padding: 12px 24px;
+        }
+      }
+      .mr-boot-bar-inner {
+        width: 100%;
+        max-width: 72rem;
+        margin: 0 auto;
+        display: flex;
+        align-items: center;
       }
       .mr-boot-brand {
         display: inline-flex;
@@ -37,16 +50,24 @@
         letter-spacing: 0.015em;
         color: #1a1a1a;
       }
-      .mr-boot-badge {
+      .mr-boot-icon-frame {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 32px;
-        height: 32px;
-        border-radius: 9999px;
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
         border: 2px solid #1a1a1a;
-        background: #ff735c;
+        background: #fefae5;
         box-shadow: 2px 2px 0 #1a1a1a;
+        overflow: hidden;
+        flex: none;
+      }
+      .mr-boot-icon {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
       }
       .mr-boot-main {
         flex: 1;
@@ -57,17 +78,24 @@
       }
       .mr-boot-card {
         width: 100%;
-        max-width: 28rem;
+        max-width: 30rem;
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 12px;
-        padding: 28px 24px;
+        gap: 14px;
+        padding: 28px 24px 26px;
         text-align: center;
-        background: #ffffff;
+        background: #fefae5;
         border: 2.5px solid #1a1a1a;
-        border-radius: 24px;
-        box-shadow: 5px 5px 0 #1a1a1a;
+        border-radius: 26px;
+        box-shadow: 6px 6px 0 #1a1a1a;
+      }
+      .mr-boot-logo {
+        width: 100%;
+        max-width: 320px;
+        height: auto;
+        display: block;
+        border-radius: 12px;
       }
       .mr-boot-pill {
         display: inline-flex;
@@ -80,9 +108,10 @@
         background: #a4c6e9;
         color: #1a1a1a;
         font-family: "JetBrains Mono", ui-monospace, monospace;
-        font-size: 12px;
+        font-size: 11px;
         font-weight: 700;
         text-transform: uppercase;
+        letter-spacing: 0.04em;
       }
       .mr-boot-dot {
         width: 8px;
@@ -94,7 +123,7 @@
       .mr-boot-title {
         margin: 0;
         font-family: "Anton", Impact, sans-serif;
-        font-size: 28px;
+        font-size: 26px;
         font-weight: 400;
         line-height: 1;
         text-transform: uppercase;
@@ -107,6 +136,26 @@
         font-weight: 600;
         color: rgba(26, 26, 26, 0.75);
       }
+      .mr-boot-track {
+        position: relative;
+        width: 100%;
+        height: 14px;
+        border-radius: 9999px;
+        border: 2px solid #1a1a1a;
+        background: #ffffff;
+        overflow: hidden;
+      }
+      .mr-boot-bar-fill {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: -40%;
+        width: 44%;
+        border-radius: 9999px;
+        background: linear-gradient(90deg, #ff735c 0%, #4d94ff 100%);
+        border-right: 2px solid #1a1a1a;
+        animation: mr-boot-slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
       @keyframes mr-boot-pulse {
         0%,
         100% {
@@ -118,9 +167,22 @@
           box-shadow: 0 0 0 5px rgba(26, 26, 26, 0);
         }
       }
+      @keyframes mr-boot-slide {
+        0% {
+          left: -44%;
+        }
+        100% {
+          left: 104%;
+        }
+      }
       @media (prefers-reduced-motion: reduce) {
         .mr-boot-dot {
           animation: none;
+        }
+        .mr-boot-bar-fill {
+          animation: none;
+          left: 0;
+          width: 60%;
         }
       }
     </style>
@@ -129,34 +191,33 @@
     <div id="root">
       <div class="mr-boot" role="status" aria-live="polite">
         <header class="mr-boot-bar">
-          <div class="mr-boot-brand">
-            <span class="mr-boot-badge" aria-hidden="true">
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="#1a1a1a"
-                stroke-width="2.6"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                <line x1="12" x2="12" y1="19" y2="22" />
-              </svg>
-            </span>
-            <span>MicRelay</span>
+          <div class="mr-boot-bar-inner">
+            <div class="mr-boot-brand">
+              <span class="mr-boot-icon-frame" aria-hidden="true">
+                <img class="mr-boot-icon" src="/icon.png" alt="" width="34" height="34" />
+              </span>
+              <span>MicRelay</span>
+            </div>
           </div>
         </header>
         <main class="mr-boot-main">
           <section class="mr-boot-card">
+            <img
+              class="mr-boot-logo"
+              src="/logo.png"
+              alt="MicRelay"
+              width="320"
+              height="180"
+            />
             <span class="mr-boot-pill">
               <span class="mr-boot-dot" aria-hidden="true"></span>
               Syncing
             </span>
             <h1 class="mr-boot-title">Loading MicRelay…</h1>
             <p class="mr-boot-detail">Preparing live audience microphone interface.</p>
+            <div class="mr-boot-track" aria-hidden="true">
+              <div class="mr-boot-bar-fill"></div>
+            </div>
           </section>
         </main>
       </div>
